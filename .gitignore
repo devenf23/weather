@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.tmp
+geo/
+cities.zip
+*.png
+check*.mjs
+publish.ps1

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>Aero • Weather map</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231966ed'/%3E%3Cpath d='M6 13h11a4 4 0 1 0-4-4M5 19h18a3 3 0 1 0-3-3M9 25h8' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E"
+    />
+    <script type="module" crossorigin src="./assets/index-BWCKjJlZ.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C6wmMgbU.css">
+  </head>
+  <body>
+    <div
+      id="map"
+      aria-label="Weather map. Drag to move the crosshair or use arrow keys."
+    ></div>
+    <canvas id="heat"></canvas><canvas id="lines"></canvas
+    ><canvas id="flow"></canvas><canvas id="labels"></canvas>
+    <header>
+      <div class="brand">
+        <svg
+          viewBox="0 0 44 40"
+          width="42"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="5"
+          stroke-linecap="round"
+        >
+          <path
+            d="M5 16H23a6 6 0 1 0-6-6M2 24H32a7 7 0 1 0-5-12M10 32H23"
+          /></svg
+        >Aero
+      </div>
+      <div class="panel search">
+        <i data-lucide="search"></i
+        ><input
+          placeholder="Search locations"
+          aria-label="Search locations"
+          autocomplete="off"
+        /><kbd>/</kbd>
+        <div id="results" class="panel" hidden></div>
+      </div>
+      <div class="panel layers">
+        <button id="temp" class="on" aria-label="Temperature">
+          <i data-lucide="thermometer"></i><span>Temperature</span></button
+        ><button id="wind" aria-label="Wind">
+          <i data-lucide="wind"></i><span>Wind</span>
+        </button>
+      </div>
+      <button id="settings" class="panel square" aria-label="Settings">
+        <i data-lucide="settings"></i>
+      </button>
+    </header>
+    <section id="options" class="panel" hidden>
+      <strong>Map settings</strong>
+      <label
+        >Temperature<select id="degrees">
+          <option>°C</option>
+          <option>°F</option>
+        </select></label
+      >
+      <label
+        >Wind speed<select id="speed">
+          <option>km/h</option>
+          <option>mph</option>
+          <option>m/s</option>
+        </select></label
+      >
+      <label
+        >Wind animation<input type="checkbox" id="animation" checked
+      /></label>
+      <small
+        >WeatherNext 3 ensemble mean via
+        <a href="https://open-meteo.com/en/docs/google-weathernext3-api"
+          >Open-Meteo</a
+        >. Map colors interpolate sampled forecasts. Times use your device time
+        zone.</small
+      >
+      <small
+        >Boundaries from Natural Earth. Cities adapted from
+        <a href="https://www.geonames.org/">GeoNames</a> (<a
+          href="https://creativecommons.org/licenses/by/4.0/"
+          >CC BY 4.0</a
+        >). Relief by Esri, USGS, NOAA.</small
+      >
+    </section>
+    <div class="tools">
+      <button id="locate" class="panel square" aria-label="My location">
+        <i data-lucide="locate-fixed"></i>
+      </button>
+      <div class="panel">
+        <button id="plus" class="square" aria-label="Zoom in">
+          <i data-lucide="plus"></i></button
+        ><button id="minus" class="square" aria-label="Zoom out">
+          <i data-lucide="minus"></i>
+        </button>
+      </div>
+    </div>
+    <div id="legend" class="panel"></div>
+    <div id="target">
+      <div id="card">
+        <div class="reading">
+          <div><strong id="place"></strong><small id="country"></small></div>
+          <b id="value">…</b>
+        </div>
+        <button id="forecast">
+          View forecast<i data-lucide="arrow-right"></i>
+        </button>
+      </div>
+      <svg
+        id="cross"
+        viewBox="0 0 48 48"
+        fill="none"
+        stroke="white"
+        stroke-width="2.5"
+        stroke-linecap="round"
+      >
+        <circle cx="24" cy="24" r="13" />
+        <path d="M24 3v12m0 18v12M3 24h12m18 0h12" />
+        <circle cx="24" cy="24" r="2" fill="white" />
+      </svg>
+    </div>
+    <section id="detail" class="panel" hidden></section>
+    <footer>
+      <div class="meta">
+        <span><i data-lucide="layers"></i>WeatherNext 3</span
+        ><button id="now"><i data-lucide="clock-3"></i>Now</button>
+      </div>
+      <div class="timeline panel">
+        <button id="play" aria-label="Play forecast"></button>
+        <div id="track">
+          <div id="days"></div>
+          <input type="range" aria-label="Forecast time" min="0" value="0" />
+          <div id="hours"></div>
+          <output></output>
+        </div>
+      </div>
+    </footer>
+    <button id="status" hidden></button>
+  </body>
+</html>
