@@ -52,7 +52,11 @@ function decode(h, start, last) {
     const t = h.temperature_2m[k],
       speed = h.wind_speed_10m[k],
       angle = h.wind_direction_10m[k];
-    if (t == null || speed == null || angle == null) return;
+    if (t == null || speed == null || angle == null) {
+      // The most recent model run may end before the final calendar midnight.
+      if (last > 143 && series.length >= 24) break;
+      return;
+    }
     const a = (angle * Math.PI) / 180;
     series.push({
       t,
@@ -60,12 +64,16 @@ function decode(h, start, last) {
       u: -speed * Math.sin(a),
       v: speed * Math.cos(a),
       rain: h.precipitation[k],
+      rainfall:h.rain?.[k],
+      code:h.weather_code?.[k],
+      clouds:h.cloud_cover?.[k],
     });
   }
   return series;
 }
 let pending = Promise.resolve();
 export function request(coords, start, last, current) {
+  const conditions = coords.length===1 && last>143;
   // Serialize batches so overlapping pans share cached samples and one cooldown.
   const job = pending.then(async () => {
     if (!current()) return;
@@ -80,7 +88,7 @@ export function request(coords, start, last, current) {
     for (const key of new Set(keys)) {
       const hit = read("data:" + key);
       const series =
-        hit && Date.now() - hit.time < hour && decode(hit.h, start, last);
+        hit && (!conditions || hit.h.weather_code) && Date.now() - hit.time < hour && decode(hit.h, start, last);
       if (series) values.set(key, series);
       else missing.push(key);
     }
@@ -92,9 +100,9 @@ export function request(coords, start, last, current) {
         latitude: missing.map((k) => k.split(",")[0]),
         longitude: missing.map((k) => k.split(",")[1]),
         hourly:
-          "temperature_2m,wind_speed_10m,wind_direction_10m,precipitation",
+          "temperature_2m,wind_speed_10m,wind_direction_10m,precipitation"+(conditions?",weather_code,cloud_cover,rain":""),
         models: "google_weathernext3_ensemble_mean",
-        forecast_days: 6,
+        forecast_days: last > 143 ? 16 : 6,
         timeformat: "unixtime",
         cell_selection: "nearest",
       });
