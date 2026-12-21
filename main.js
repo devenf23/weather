@@ -1,3 +1,4 @@
+import { request, cooldown } from "./weather.js";
 import L from "leaflet";
 import { mesh } from "topojson-client";
 import world from "world-atlas/countries-50m.json";
@@ -181,87 +182,96 @@ function status(msg) {
   $("#status").hidden = !msg;
   $("#status").textContent = msg || "";
 }
-async function request(coords) {
-  const url = new URL("https://ensemble-api.open-meteo.com/v1/ensemble");
-  url.search = new URLSearchParams({
-    latitude: coords.map((p) => clamp(p.lat, -85, 85).toFixed(4)),
-    longitude: coords.map((p) => wrap(p.lng).toFixed(4)),
-    hourly:
-      "temperature_2m,wind_speed_10m,wind_direction_10m" +
-      (coords.length === 1 ? ",precipitation" : ""),
-    models: "google_weathernext3_ensemble_mean",
-    forecast_days: 6,
-    timeformat: "unixtime",
-    cell_selection: "nearest",
+let retryTimer,
+  failed = false,
+  approximate = false;
+function report(err) {
+  failed = true;
+  const wait = cooldown();
+  if (!wait) {
+    status(err.message + " · Retry");
+    return;
+  }
+  const when = new Date(Date.now() + wait).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
   });
-  const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
-  if (!res.ok) throw Error("Weather service " + res.status);
-  const data = await res.json();
-  return [data].flat().map(({ hourly: h }) => {
-    const offset = h.time.indexOf(start / 1000);
-    if (offset < 0 || h.temperature_2m[offset] == null)
-      throw Error("Forecast unavailable");
-    return h.time.slice(offset, offset + last + 1).map((_, i) => {
-      const k = i + offset,
-        t = h.temperature_2m[k],
-        speed = h.wind_speed_10m[k],
-        a = (h.wind_direction_10m[k] * Math.PI) / 180;
-      return {
-        t,
-        speed,
-        u: -speed * Math.sin(a),
-        v: speed * Math.cos(a),
-        rain: h.precipitation?.[k],
-      };
-    });
-  });
+  status("Weather request limit reached. Retrying at " + when);
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(
+    () => {
+      if (!document.hidden) update();
+    },
+    Math.min(wait + 300, 2147483647),
+  );
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && failed && !cooldown()) update();
+});
+function inGrid(x, y) {
+  if (!grid) return false;
+  const k = 2 ** (grid.zoom - z);
+  const a = (origin.x + x) * k - grid.corner.x,
+    b = (origin.y + y) * k - grid.corner.y;
+  return (
+    a >= 0 &&
+    a <= grid.dx * (grid.n - 1) &&
+    b >= 0 &&
+    b <= grid.dy * (grid.m - 1)
+  );
 }
 async function update() {
   position();
   const rev = ++revision;
+  const current = () => rev === revision;
+  failed = false;
+  approximate = false;
   status("");
   const center = map.getCenter();
-  request([center])
-    .then(([p]) => {
-      if (rev === revision) {
-        point = p;
-        card();
-        detail();
-      }
-    })
-    .catch((err) => {
-      if (rev === revision) status(err.message + " · Retry");
-    });
-  const n = innerWidth < 730 ? 7 : 13,
-    m = innerWidth < 730 ? 13 : 9;
-  const dx = W / (n - 2),
-    dy = Ht / (m - 2),
-    corner = origin.subtract([dx / 2, dy / 2]),
-    zoom = z;
-  if (
-    grid &&
-    grid.zoom === z &&
-    grid.n === n &&
-    Math.abs(grid.corner.x - corner.x) < dx * 0.46 &&
-    Math.abs(grid.corner.y - corner.y) < dy * 0.46
-  ) {
-    draw();
-    return;
-  }
+  // Snap to world coordinates so a pan only needs the newly visible rows or columns.
+  const zoom = z,
+    worldSize = 256 * 2 ** zoom;
+  const step =
+    worldSize / 2 ** Math.floor(Math.log2((5 * worldSize) / Math.max(W, Ht)));
+  const corner = L.point(
+    Math.floor(origin.x / step) * step,
+    Math.floor(origin.y / step) * step,
+  );
+  const n = Math.ceil((origin.x + W - corner.x) / step) + 1;
+  const m = Math.ceil((origin.y + Ht - corner.y) / step) + 1;
   const coords = Array.from({ length: n * m }, (_, i) =>
-    map.unproject(corner.add([(i % n) * dx, Math.floor(i / n) * dy]), zoom),
+    map.unproject(corner.add([(i % n) * step, Math.floor(i / n) * step]), zoom),
   );
   try {
-    const values = await request(coords);
-    if (rev === revision) {
-      grid = { n, m, dx, dy, corner, zoom, values };
-      draw();
-    }
+    const result = await request([center], start, last, current);
+    if (!current()) return;
+    point = result[0];
+    card();
+    detail();
   } catch (err) {
-    if (rev === revision) status(err.message + " · Retry");
+    if (!current()) return;
+    report(err);
   }
+  try {
+    const values = await request(coords, start, last, current);
+    if (!current()) return;
+    grid = { n, m, dx: step, dy: step, corner, zoom, values };
+  } catch (err) {
+    if (!current()) return;
+    report(err);
+    if (!inGrid(W / 2, Ht / 2)) grid = null;
+  }
+  if (!point && inGrid(W / 2, Ht / 2)) {
+    approximate = true;
+    point = Array.from({ length: last + 1 }, (_, i) =>
+      sample(W / 2, Ht / 2, i),
+    );
+  }
+  draw();
+  detail();
 }
-function sample(x, y) {
+function sample(x, y, at = index) {
   const { n, m, dx, dy, corner, zoom, values } = grid,
     k = 2 ** (zoom - z);
   const a = clamp(((origin.x + x) * k - corner.x) / dx, 0, n - 1.001),
@@ -269,14 +279,20 @@ function sample(x, y) {
   const i = Math.floor(a) + n * Math.floor(b),
     fx = a % 1,
     fy = b % 1;
-  const A = values[i][index],
-    B = values[i + 1][index],
-    C = values[i + n][index],
-    D = values[i + n + 1][index];
+  const A = values[i][at],
+    B = values[i + 1][at],
+    C = values[i + n][at],
+    D = values[i + n + 1][at];
   const mix = (p) =>
     (A[p] * (1 - fx) + B[p] * fx) * (1 - fy) +
     (C[p] * (1 - fx) + D[p] * fx) * fy;
-  return { t: mix("t"), speed: mix("speed"), u: mix("u"), v: mix("v") };
+  return {
+    t: mix("t"),
+    speed: mix("speed"),
+    u: mix("u"),
+    v: mix("v"),
+    rain: mix("rain"),
+  };
 }
 const raster = document.createElement("canvas"),
   rc = raster.getContext("2d");
@@ -286,7 +302,10 @@ function shade() {
     img = rc.createImageData(w, h),
     ticks = stops();
   for (let i = 0; i < w * h; i++) {
-    const p = sample((i % w) * 5, Math.floor(i / w) * 5),
+    const x = (i % w) * 5,
+      y = Math.floor(i / w) * 5;
+    if (!inGrid(x, y)) continue;
+    const p = sample(x, y),
       value = wind ? p.speed : p.t;
     let j = 0;
     while (j < 8 && value > ticks[j + 1]) j++;
@@ -296,11 +315,13 @@ function shade() {
     img.data[i * 4 + 3] = 255;
   }
   rc.putImageData(img, 0, 0);
+  heat.clearRect(0, 0, W, Ht);
   heat.drawImage(raster, 0, 0, W, Ht);
 }
 function draw() {
   position();
   if (grid) shade();
+  else heat.clearRect(0, 0, W, Ht);
   lines.clearRect(0, 0, W, Ht);
   labels.clearRect(0, 0, W, Ht);
   flow.clearRect(0, 0, W, Ht);
@@ -359,7 +380,7 @@ function draw() {
     labels.font = "600 " + (small ? 12 : 14) + "px Inter Variable, sans-serif";
     labels.fillText(c[0], x, y);
     labels.fillText(c[0], x, y);
-    if (grid) {
+    if (inGrid(x, y)) {
       labels.font =
         "700 " + (small ? 15 : 17) + "px Inter Variable, sans-serif";
       labels.fillText(reading(sample(x, y)), x, y + 19);
@@ -370,8 +391,14 @@ function draw() {
 function card() {
   const p = point?.[index];
   $("#value").innerHTML = p
-    ? reading(p) + "<em>" + unit().replace("°", "") + "</em>"
-    : "…";
+    ? (approximate ? "≈" : "") +
+      reading(p) +
+      "<em>" +
+      unit().replace("°", "") +
+      "</em>"
+    : failed
+      ? "—"
+      : "…";
 }
 let particles = [],
   prev = 0;
@@ -392,6 +419,7 @@ function animate(now) {
         y: Math.random() * Ht,
         life: Math.random() * 50,
       };
+    if (!inGrid(p.x, p.y)) continue;
     const s = sample(p.x, p.y),
       k = 3 / (17 + s.speed);
     flow.moveTo(p.x, p.y);
@@ -475,10 +503,15 @@ function detail() {
     ' · Forecast</strong><button aria-label="Close forecast"><i data-lucide="x"></i></button></div>';
   panel.querySelector("button").onclick = closeDetail;
   if (!point) {
-    panel.append("Loading forecast…");
+    panel.append(
+      failed
+        ? "Forecast unavailable. Check the map for retry details."
+        : "Loading forecast…",
+    );
     icons();
     return;
   }
+  if (approximate) panel.append("Estimated from nearby cached forecasts");
   panel.insertAdjacentHTML(
     "beforeend",
     '<div class="strip">' +
@@ -518,7 +551,7 @@ function detail() {
             " " +
             $("#speed").value +
             '</span><span><i data-lucide="droplet"></i>' +
-            p.rain.toFixed(1) +
+            (p.rain?.toFixed(1) ?? "—") +
             " mm</span></button>"
           );
         })
@@ -627,6 +660,7 @@ map.on("click", (e) => map.panTo(e.latlng, { animate: false }));
 map.on("movestart", () => {
   clearTimeout(debounce);
   revision++;
+  failed = false;
   point = null;
   card();
   closeDetail();
@@ -644,7 +678,7 @@ map.on("moveend", () => {
   position();
   nearest();
   clearTimeout(debounce);
-  debounce = setTimeout(update, 350);
+  debounce = setTimeout(update, 750);
 });
 map.on("resize", () => {
   size();
