@@ -10,7 +10,7 @@ import {
   searchCities,
   setFrame,
   setParticles,
-  view,
+  settleView,
 } from "./render.js";
 import {
   LAYERS,
@@ -217,6 +217,8 @@ async function refresh() {
   $("#loading").hidden = false;
   if (frame.layer !== layer) frame = { ...frame, extra: null };
   if (!state.isobars) frame.pressure = null;
+  clearTimeout(widening);
+  const key = [model, layer, state.index].join();
   const apply = (part) => {
     if (!current()) return;
     frame = { ...frame, ...part };
@@ -233,6 +235,7 @@ async function refresh() {
         main: def.vars.map(get),
         factor: layer === "rain" ? 3 : 1,
         extra: layer === "clouds" ? get("precipitation") : null,
+        wide: null,
         extraFactor: 3,
         wind: [get(U), get(V)],
         temp: get(T),
@@ -245,11 +248,11 @@ async function refresh() {
     if (!current()) return;
     setRange(Math.floor((end - start) / H));
     const time = start + state.index * H;
-    const load = (name, light) => {
+    const load = (name, light, region = area) => {
       let source = sourceOf(model, name);
       // Labels, particles and isobars do not need the 9 km grid.
       if (light && source === "ecmwf_ifs") source = "ecmwf_ifs025";
-      return fields.load(source, name, time, area);
+      return fields.load(source, name, time, region);
     };
     const main = Promise.all(def.vars.map((v) => load(v)));
     const jobs = [
@@ -258,6 +261,7 @@ async function refresh() {
           layer,
           main: r.map((x) => x.field),
           factor: layer === "rain" ? 3 / r[0].step.hours : 1,
+          wide: frame.wide?.key === key ? frame.wide : null,
           ...(layer === "wind" && { wind: r.map((x) => x.field) }),
           ...(layer === "temp" && { temp: r[0].field }),
         }),
@@ -287,10 +291,41 @@ async function refresh() {
         ),
       );
     await Promise.all(jobs);
+    if (current() && !navigator.connection?.saveData)
+      widening = setTimeout(() => widen(key, area, load, current), 400);
   } catch (err) {
     if (current()) report(err);
   } finally {
     if (current()) $("#loading").hidden = true;
+  }
+}
+// Load a coarse copy of the surroundings while idle, so that zooming out shows
+// weather at once.
+let widening;
+async function widen(key, area, load, current) {
+  const { vars } = LAYERS[state.layer],
+    source = sourceOf(active(), vars[0]);
+  // Gusts and visibility exist only on the 9 km grid, which is too large.
+  const coarse = !["wind_gusts_10m", "visibility"].includes(vars[0]);
+  if (source === "ecmwf_ifs" && !coarse) return;
+  const extend = source === "ncep_gfs013" ? 0.5 : 1,
+    tall = (area.north - area.south) * extend,
+    broad = (area.east - area.west) * extend;
+  const around = {
+    north: Math.min(area.north + tall, 90),
+    south: Math.max(area.south - tall, -90),
+    west: area.west - broad,
+    east: area.east + broad,
+  };
+  try {
+    const r = await Promise.all(vars.map((v) => load(v, true, around)));
+    if (!current()) return;
+    const factor = state.layer === "rain" ? 3 / r[0].step.hours : 1;
+    frame = { ...frame, wide: { key, factor, fields: r.map((x) => x.field) } };
+    // Nothing changes in the current view, so there is no need to redraw.
+    setFrame(frame);
+  } catch (err) {
+    console.warn(err);
   }
 }
 const scaled = (field, k) => ({
@@ -575,15 +610,20 @@ $("#play").onclick = async () => {
 };
 
 // ---- Picker ----
+function movePicker() {
+  const spot = detail || picked;
+  if (!spot) return;
+  const p = map.latLngToContainerPoint(nearestTurn(spot));
+  (detail ? $("#pin") : $("#picker")).style.transform =
+    `translate(${p.x}px,${p.y}px)`;
+}
 function showPicker() {
   const box = $("#picker");
   box.hidden = !picked || !!detail;
   $("#pin").hidden = !detail;
   const spot = detail || picked;
   if (!spot) return;
-  const p = map.latLngToContainerPoint(nearestTurn(spot));
-  const el = detail ? $("#pin") : box;
-  el.style.transform = `translate(${p.x}px,${p.y}px)`;
+  movePicker();
   if (detail) return;
   const def = LAYERS[state.layer];
   box.querySelector(".title").textContent = def.name;
@@ -946,17 +986,31 @@ map.on("click", (e) => {
   if (detail) openDetail(p.lat, p.lng);
   else pick(p.lat, p.lng);
 });
+let asked = 0;
 map.on("movestart", () => clearTimeout(settle));
 map.on("move", () => {
   follow();
-  showPicker();
+  movePicker();
+  // Fetch new areas during a long move. WeatherNext requests are rate limited.
+  if (
+    performance.now() - asked > 500 &&
+    $("#loading").hidden &&
+    active() !== "wn3"
+  ) {
+    asked = performance.now();
+    refresh();
+  }
 });
 map.on("moveend", () => {
-  draw();
-  address();
-  showLayers();
+  settleView();
   clearTimeout(settle);
-  settle = setTimeout(refresh, active() === "wn3" ? 750 : 180);
+  settle = setTimeout(
+    () => {
+      address();
+      refresh();
+    },
+    active() === "wn3" ? 750 : 180,
+  );
 });
 map.on("resize", () => {
   resize();

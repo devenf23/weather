@@ -22,7 +22,7 @@ Use Node 24, run `npm ci` and `npm run dev`. Run `npm run build` to regenerate t
 
 ## Data
 
-ECMWF IFS (9 km, or 25 km when zoomed out), ECMWF WAM and NOAA GFS maps come from [Open-Meteo's open data](https://github.com/open-meteo/open-data). The browser requests only the region in view and caches it. Point forecasts use the Open-Meteo API.
+ECMWF IFS (9 km, or 25 km when zoomed out), ECMWF WAM and NOAA GFS maps come from [Open-Meteo's open data](https://github.com/open-meteo/open-data). The browser requests the region in view, then a coarser copy of its surroundings while idle, and caches both. Point forecasts use the Open-Meteo API.
 
 [Google WeatherNext 3](https://open-meteo.com/en/docs/google-weathernext3-api) has no map files there. The app requests about 60 point forecasts per view and interpolates between them, so its map is much smoother than the model. Samples are cached for one hour and a pan requests only missing locations. During a rate limit, the app waits before retrying and estimates point forecasts from nearby samples. Run `node rate-limit.mjs` after building to simulate a 429 and check cache reuse.
 

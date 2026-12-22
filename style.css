@@ -70,6 +70,8 @@ svg.lucide {
 canvas {
   position: fixed;
   pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
 }
 #heat {
   mix-blend-mode: multiply;

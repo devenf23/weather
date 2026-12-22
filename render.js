@@ -21,15 +21,82 @@ export const map = L.map("map", {
   zoomControl: false,
   attributionControl: false,
   zoomAnimation: false,
-  zoomSnap: 0.25,
-  wheelPxPerZoomLevel: 90,
+  zoomSnap: 0,
+  scrollWheelZoom: false,
+  bounceAtZoomLimits: false,
   minZoom: Math.max(2, Math.ceil(Math.log2(innerWidth / 256))),
   maxZoom: 11,
   doubleClickZoom: false,
 });
 
+// ---- Smooth zoom ----
+// Every input sets a target zoom. Each frame moves part of the way there while
+// the place under the pointer stays still.
+const PER_LEVEL = 90;
+const instant = matchMedia("(prefers-reduced-motion: reduce)");
+const stopMotion = map._stop;
+let zooming = null;
+function zoomBy(delta, point = map.getSize().divideBy(2)) {
+  const from = zooming ? zooming.goal : map.getZoom(),
+    goal = clamp(from + delta, map.getMinZoom(), map.getMaxZoom());
+  if (goal === map.getZoom() && !zooming) return;
+  // containerPointToLatLng rounds to whole pixels, which adds up to a drift.
+  const anchor = map.unproject(
+    map.project(map.getCenter()).add(point).subtract(map.getSize().divideBy(2)),
+  );
+  if (zooming) return void Object.assign(zooming, { goal, point, anchor });
+  // End any glide from an earlier drag.
+  stopMotion.call(map);
+  zooming = { goal, point, anchor, last: performance.now() };
+  map._moveStart(true, false);
+  zooming.frame = requestAnimationFrame(zoomStep);
+}
+function zoomStep(now) {
+  const { goal, point, anchor, last } = zooming,
+    left = goal - map.getZoom(),
+    dt = clamp(now - last, 4, 50),
+    done = instant.matches || Math.abs(left) < 0.004,
+    zoom = done ? goal : goal - left * Math.exp(-dt / 75);
+  zooming.last = now;
+  const middle = map
+    .project(anchor, zoom)
+    .subtract(point)
+    .add(map.getSize().divideBy(2));
+  map._move(map.unproject(middle, zoom), zoom);
+  if (done) endZoom();
+  else if (zooming) zooming.frame = requestAnimationFrame(zoomStep);
+}
+function endZoom() {
+  if (!zooming) return;
+  cancelAnimationFrame(zooming.frame);
+  zooming = null;
+  map._moveEnd(true);
+}
+// Leaflet calls this before a drag, a pinch or a jump.
+map._stop = function () {
+  endZoom();
+  return stopMotion.call(this);
+};
+// The buttons and the keyboard come through here.
+map.setZoom = function (zoom) {
+  zoomBy(zoom - map.getZoom());
+  return this;
+};
+map.getContainer().addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    if (map.dragging.moving()) return;
+    let delta = L.DomEvent.getWheelDelta(e) / PER_LEVEL;
+    // Trackpad pinches arrive as small wheel steps with ctrlKey set.
+    if (e.ctrlKey && Math.abs(e.deltaY) < 50) delta *= 5;
+    zoomBy(clamp(delta, -1, 1), map.mouseEventToContainerPoint(e));
+  },
+  { passive: false },
+);
 // Canvases extend past the window, so a drag only shifts them.
 export const view = { W: 0, H: 0, pad: 0, z: 0, origin: L.point(0, 0) };
+const HEAT = 0.5;
 export function resize() {
   view.pad = innerWidth < 730 ? 80 : 128;
   view.W = innerWidth + 2 * view.pad;
@@ -37,7 +104,7 @@ export function resize() {
   const { W, H, pad } = view;
   for (const c of [heat, lines, flow, labels]) {
     const d =
-      c === heat ? 0.5 : c === flow ? 1 : Math.min(devicePixelRatio || 1, 2);
+      c === heat ? HEAT : c === flow ? 1 : Math.min(devicePixelRatio || 1, 2);
     c.canvas.width = Math.ceil(W * d);
     c.canvas.height = Math.ceil(H * d);
     c.canvas.style.cssText = `left:${-pad}px;top:${-pad}px;width:${W}px;height:${H}px`;
@@ -104,7 +171,7 @@ function refine() {
   import("world-atlas/countries-10m.json")
     .then((m) => {
       shapes = outline(m.default);
-      drawLines();
+      request(["lines"]);
     })
     .catch(() => (detailed = false));
 }
@@ -234,6 +301,7 @@ function drawLines() {
 }
 
 // "frame" holds the loaded fields: main, extra, wind, temp and pressure.
+// "wide" is a coarser copy of main for the area around the view.
 let frame = {};
 export function setFrame(next) {
   frame = next;
@@ -269,11 +337,17 @@ function resample(field, step) {
   return { out, w, h };
 }
 function drawHeat() {
-  const c = heat.canvas,
-    w = c.width,
-    h = c.height;
-  const { layer, main, extra, factor = 1, extraFactor = 1 } = frame;
-  heat.clearRect(0, 0, w, h);
+  const { layer, main, extra, wide, factor = 1, extraFactor = 1 } = frame,
+    // A quarter of the pixels is enough while the map moves. The rain dots on
+    // the cloud layer would change size, so that layer keeps its resolution.
+    d = moving && layer !== "clouds" ? HEAT / 2 : HEAT,
+    c = heat.canvas,
+    w = Math.ceil(view.W * d),
+    h = Math.ceil(view.H * d);
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  } else heat.clearRect(0, 0, w, h);
   if (!main) return;
   const def = LAYERS[layer],
     { lut, min, scale, top } = table(def.ramp),
@@ -283,11 +357,23 @@ function drawHeat() {
     a = new Float32Array(w),
     b = new Float32Array(w),
     wet = layer === "clouds" && extra ? table(LAYERS.rain.ramp) : null,
-    rain = new Float32Array(w);
+    rain = new Float32Array(w),
+    wideA = new Float32Array(w),
+    wideB = new Float32Array(w);
   for (let j = 0; j < h; j++) {
     if (lats[j] == null) continue;
     main[0].row(lats[j], lons, a, 0);
     main[1]?.row(lats[j], lons, b, 0);
+    // Zooming out and long drags reach places that main does not cover yet.
+    if (wide && a.some(Number.isNaN)) {
+      wide.fields[0].row(lats[j], lons, wideA, 0);
+      wide.fields[1]?.row(lats[j], lons, wideB, 0);
+      for (let i = 0; i < w; i++)
+        if (a[i] !== a[i]) {
+          a[i] = (wideA[i] * wide.factor) / factor;
+          b[i] = wideB[i];
+        }
+    }
     const stripe = wet && j % 2 === 0;
     if (stripe) extra.row(lats[j], lons, rain, 0);
     for (let i = 0; i < w; i++) {
@@ -394,6 +480,13 @@ function isobars(field) {
       text(format("pressure", v), x, y + 14);
     }
 }
+// Positions and widths never change, so work them out once.
+const places = cities.map((c) => ({
+  c,
+  x: worldX(c[2]),
+  y: worldY(c[1]),
+  half: 0,
+}));
 function text(s, x, y) {
   labels.strokeText(s, x, y);
   labels.fillText(s, x, y);
@@ -406,12 +499,14 @@ function drawLabels() {
   labels.clearRect(0, 0, W, H);
   labels.textAlign = "center";
   labels.lineJoin = "round";
-  const place = (lat, lon) => {
-    const y = worldY(lat) * k - origin.y;
-    let x = worldX(lon) * k - origin.x;
+  const at = (wx, wy) => {
+    const y = wy * k - origin.y;
+    if (y < -20 || y > H + 20) return null;
+    let x = wx * k - origin.x;
     x -= Math.round((x - W / 2) / size) * size;
-    return x < -40 || y < -20 || x > W + 40 || y > H + 20 ? null : [x, y];
+    return x < -40 || x > W + 40 ? null : [x, y];
   };
+  const place = (lat, lon) => at(worldX(lon), worldY(lat));
   if (frame.layer === "rain" && frame.extra) {
     const step = 16,
       { out, w } = resample(frame.extra, step);
@@ -452,16 +547,16 @@ function drawLabels() {
     gapY = small ? 15 : 20;
   labels.font = "11px " + FONT;
   // Cities are sorted by population, so larger ones claim space first.
-  for (const c of cities) {
-    const p = place(c[1], c[2]);
+  for (const city of places) {
+    const p = at(city.x, city.y);
     if (!p) continue;
-    const w = labels.measureText(c[0]).width / 2;
-    if (free(p[0], p[1] + 6, w + gapX, 13 + gapY)) cityList.push([c, p]);
+    const w = (city.half ||= labels.measureText(city.c[0]).width / 2);
+    if (free(p[0], p[1] + 6, w + gapX, 13 + gapY)) cityList.push([city, p]);
     if (cityList.length > 220) break;
   }
   taken.length = 0;
-  for (const [c, p] of cityList)
-    taken.push([p[0], p[1] + 4, labels.measureText(c[0]).width / 2 + 2, 14]);
+  for (const [{ half }, p] of cityList)
+    taken.push([p[0], p[1] + 4, half + 2, 14]);
   labels.letterSpacing = "2px";
   if (z < 8) {
     labels.font = "12px " + FONT;
@@ -485,7 +580,7 @@ function drawLabels() {
   labels.letterSpacing = "0px";
   labels.font = "11px " + FONT;
   outlined("#fff", "#000000a8", 2.6);
-  for (const [c, [x, y]] of cityList) {
+  for (const [{ c }, [x, y]] of cityList) {
     text(c[0], x, y);
     const t = frame.temp ? sampleAt(frame.temp, c[1], c[2]) : NaN;
     if (t === t) text(format("temp", t) + "°", x, y + 13);
@@ -496,13 +591,33 @@ let vectors = null,
   particles = [];
 function drawVectors() {
   vectors = null;
-  flow.clearRect(0, 0, view.W, view.H);
-  particles = [];
-  if (!frame.wind) return;
+  if (!frame.wind) {
+    flow.clearRect(0, 0, view.W, view.H);
+    particles = [];
+    return;
+  }
+  carryTrails();
   const step = 10,
     u = resample(frame.wind[0], step),
     v = resample(frame.wind[1], step);
   vectors = { u: u.out, v: v.out, w: u.w, h: u.h, step };
+}
+// Move the trails to the new view, so they do not start over on each redraw.
+function carryTrails() {
+  const from = drawnAt.get(flow);
+  if (!from || (from.z === view.z && from.origin.equals(view.origin))) return;
+  const s = 2 ** (view.z - from.z),
+    x = from.origin.x * s - view.origin.x,
+    y = from.origin.y * s - view.origin.y;
+  flow.globalCompositeOperation = "copy";
+  flow.drawImage(flow.canvas, x, y, view.W * s, view.H * s);
+  flow.globalCompositeOperation = "source-over";
+  for (const p of particles) {
+    p.x = p.x * s + x;
+    p.y = p.y * s + y;
+    // Zooming out packs particles together. Respawn the surplus elsewhere.
+    if (s < 1 && Math.random() > s * s) p.life = 0;
+  }
 }
 let shown = true,
   previous = 0;
@@ -568,28 +683,109 @@ function animate(now) {
 }
 requestAnimationFrame(animate);
 
-const canvases = [heat, lines, flow, labels].map((c) => c.canvas);
+// ---- Following the map ----
+// A move only transforms the finished canvases. A canvas is drawn again when it
+// no longer covers the window or is scaled too far, one canvas per frame.
+const painters = {
+  heat: [heat, drawHeat],
+  lines: [lines, drawLines],
+  flow: [flow, drawVectors],
+  labels: [labels, drawLabels],
+};
+// The zoom and origin that each canvas was drawn for.
+const drawnAt = new Map(),
+  queue = new Set();
+let moving = false,
+  working = 0,
+  rest;
+function paintLayer(name) {
+  const [pen, paint] = painters[name];
+  paint();
+  drawnAt.set(pen, { z: view.z, origin: view.origin });
+  place(pen, viewOrigin());
+}
+function place(pen, now) {
+  const { z, origin } = drawnAt.get(pen),
+    s = 2 ** (map.getZoom() - z);
+  pen.canvas.style.transform = `translate(${origin.x * s - now.x}px,${origin.y * s - now.y}px) scale(${s})`;
+}
+function work() {
+  working = 0;
+  const [name] = queue;
+  if (!name) return;
+  queue.delete(name);
+  paintLayer(name);
+  if (queue.size) working = requestAnimationFrame(work);
+}
+function request(list) {
+  for (const name of list) queue.add(name);
+  working ||= requestAnimationFrame(work);
+}
+function aim(z, origin) {
+  view.z = z;
+  view.origin = origin;
+}
 export function draw() {
-  view.z = map.getZoom();
-  view.origin = viewOrigin();
-  for (const c of canvases) c.style.transform = "";
-  drawHeat();
-  drawLines();
-  drawVectors();
-  drawLabels();
+  moving = false;
+  clearTimeout(rest);
+  queue.clear();
+  aim(map.getZoom(), viewOrigin());
+  for (const name in painters) paintLayer(name);
 }
 export function redrawWeather() {
   // Fields arrive one by one. Cartography only depends on the view.
-  drawHeat();
-  drawVectors();
-  drawLabels();
+  request(["heat", "flow", "labels"]);
 }
-// Follow a drag by shifting the canvases. Redraw when the margin runs out.
+let lastOrigin = null,
+  lastZoom = 0;
 export function follow() {
-  if (map.getZoom() !== view.z) return draw();
-  const d = view.origin.subtract(viewOrigin());
-  if (Math.max(Math.abs(d.x), Math.abs(d.y)) > view.pad * 0.9) return draw();
-  for (const c of canvases) c.style.transform = `translate(${d.x}px,${d.y}px)`;
+  const { W, H, pad } = view,
+    zoom = map.getZoom(),
+    now = viewOrigin(),
+    s = 2 ** (zoom - view.z),
+    x = view.origin.x * s - now.x,
+    y = view.origin.y * s - now.y;
+  clearTimeout(rest);
+  // After a jump to another place nothing on the canvases can be reused.
+  if (
+    Math.abs(zoom - view.z) > 2.5 ||
+    Math.abs(x) > W * 2 ||
+    Math.abs(y) > H * 2
+  )
+    return draw();
+  moving = true;
+  for (const [pen] of Object.values(painters)) place(pen, now);
+  const outward = zoom < lastZoom,
+    step = lastOrigin && zoom === lastZoom ? now.subtract(lastOrigin) : null;
+  lastOrigin = now;
+  lastZoom = zoom;
+  if (queue.size) return;
+  const edge = pad * 0.5,
+    bare = x > edge || y > edge || x + W * s < W - edge || y + H * s < H - edge;
+  if (bare) {
+    if (outward) {
+      // Draw a wider area, because the next frames will show more of it.
+      const z = Math.max(map.getMinZoom(), zoom - 0.5);
+      aim(z, map.project(map.getCenter(), z).subtract([W / 2, H / 2]));
+    } else {
+      // Draw ahead in the direction of the drag.
+      const ahead = (d) => Math.sign(d) * Math.min(Math.abs(d) * 6, pad * 0.5);
+      aim(zoom, step ? now.add([ahead(step.x), ahead(step.y)]) : now);
+    }
+    request(["heat", "lines", "labels", "flow"]);
+  } else if (Math.abs(zoom - view.z) > 0.6) {
+    aim(zoom, now);
+    request(["lines", "labels", "heat", "flow"]);
+  }
+}
+// Draw the final view at full resolution once the map has come to rest.
+export function settleView() {
+  clearTimeout(rest);
+  rest = setTimeout(() => {
+    moving = false;
+    aim(map.getZoom(), viewOrigin());
+    request(["heat", "lines", "labels", "flow"]);
+  }, 90);
 }
 
 const wrapLon = (x) => ((((x + 180) % 360) + 360) % 360) - 180;
