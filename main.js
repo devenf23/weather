@@ -1,696 +1,913 @@
-import { request, cooldown } from "./weather.js";
-import L from "leaflet";
-import { mesh } from "topojson-client";
-import world from "world-atlas/countries-50m.json";
-import cities from "./cities.json";
+import {
+  bounds,
+  draw,
+  follow,
+  map,
+  placeName,
+  redrawWeather,
+  resize,
+  sampleAt,
+  searchCities,
+  setFrame,
+  setParticles,
+  view,
+} from "./render.js";
+import {
+  LAYERS,
+  P,
+  T,
+  U,
+  V,
+  css,
+  format,
+  setUnit,
+  store,
+  unit,
+  unitOptions,
+} from "./layers.js";
+import { SAMPLED, loadSamples, sampledField } from "./samples.js";
+import {
+  COL,
+  hourText,
+  pointForecast,
+  table,
+  widget,
+  windArrow,
+} from "./forecast.js";
+import { cooldown } from "./weather.js";
 import {
   createIcons,
-  Search,
-  Wind,
-  Thermometer,
-  Settings,
+  ChartSpline,
+  ChevronDown,
+  Cloud,
+  CloudRain,
+  CloudSun,
+  Droplets,
+  Eye,
+  Gauge,
+  House,
+  Info,
   LocateFixed,
-  Plus,
+  Maximize,
+  Menu,
   Minus,
-  ArrowRight,
-  Layers,
-  Clock3,
-  Play,
   Pause,
+  Play,
+  Plus,
+  Search,
+  Thermometer,
+  Tornado,
+  Waves,
+  Wind,
   X,
-  Navigation,
-  Droplet,
+  Zap,
 } from "lucide";
-const $ = (s) => document.querySelector(s),
-  icons = () =>
-    createIcons({
-      icons: {
-        Search,
-        Wind,
-        Thermometer,
-        Settings,
-        LocateFixed,
-        Plus,
-        Minus,
-        ArrowRight,
-        Layers,
-        Clock3,
-        Play,
-        Pause,
-        X,
-        Navigation,
-        Droplet,
-      },
-    });
-const map = L.map("map", {
-  zoomControl: false,
-  attributionControl: false,
-  zoomAnimation: false,
-  zoomSnap: 0.25,
-  minZoom: Math.max(2, Math.ceil(Math.log2(innerWidth / 256))),
-  maxZoom: 11,
-  doubleClickZoom: false,
-}).setView([48.8566, 2.3522], innerWidth < 730 ? 5.25 : 5.5);
-L.tileLayer(
-  "https://services.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}",
-  { opacity: 0.42, maxNativeZoom: 12 },
-).addTo(map);
-const ctx = (id) => $(id).getContext("2d"),
-  heat = ctx("#heat"),
-  lines = ctx("#lines"),
-  labels = ctx("#labels"),
-  flow = ctx("#flow");
-const project = ([lon, lat]) => map.project([lat, lon], 0);
-const borders = new Path2D();
-for (const line of mesh(world, world.objects.countries).coordinates) {
-  line.forEach((p, i) => {
-    const { x, y } = project(p);
-    if (i) borders.lineTo(x, y);
-    else borders.moveTo(x, y);
+
+const $ = (s) => document.querySelector(s);
+const icons = () =>
+  createIcons({
+    icons: {
+      ChartSpline,
+      ChevronDown,
+      Cloud,
+      CloudRain,
+      CloudSun,
+      Droplets,
+      Eye,
+      Gauge,
+      House,
+      Info,
+      LocateFixed,
+      Maximize,
+      Menu,
+      Minus,
+      Pause,
+      Play,
+      Plus,
+      Search,
+      Thermometer,
+      Tornado,
+      Waves,
+      Wind,
+      X,
+      Zap,
+    },
   });
-}
-const names = new Intl.DisplayNames("en", { type: "region" });
+const icon = (name) => `<i data-lucide="${name}"></i>`;
+const small = () => innerWidth < 730;
 const H = 3600000,
   start = Math.floor(Date.now() / H) * H,
-  range = $("#track input"),
-  days = $("#days");
-const date = (i) => new Date(start + i * H),
-  day = (i) => date(i).toLocaleDateString("en", { weekday: "short" }),
-  hour = (i) => String(date(i).getHours()).padStart(2, "0");
-const groups = [];
-for (let i = 0; i < 120; i++) {
-  if (!i || date(i).getDate() !== date(i - 1).getDate()) groups.push([]);
-  groups.at(-1).push(i);
+  date = (i) => new Date(start + i * H);
+const days = [];
+for (let i = 0; days.length < 11; i++) {
+  if (!i || date(i).getDate() !== date(i - 1).getDate()) days.push([]);
+  days.at(-1).push(i);
 }
-const times = groups.slice(0, 5),
-  last = times.at(-1).at(-1);
-range.max = last;
-let W,
-  Ht,
-  origin,
-  z,
-  grid,
-  point,
-  wind = false,
-  index = 0,
-  timer,
-  debounce,
-  revision = 0,
-  detailDay = 0;
-const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
-const temp = (t) => Math.round($("#degrees").value === "°C" ? t : t * 1.8 + 32);
-const speed = (v) =>
-  Math.round(v * [1, 0.621371, 1 / 3.6][$("#speed").selectedIndex]);
-const unit = () => (wind ? $("#speed").value : $("#degrees").value);
-const reading = (v, isWind = wind) =>
-  isWind ? speed(v.speed) : temp(v.t) + "°";
-const colors = [
-  "#7751bc",
-  "#5563d7",
-  "#3386ed",
-  "#21bde4",
-  "#31d6b7",
-  "#90da72",
-  "#f5da51",
-  "#ff9841",
-  "#f05242",
-  "#c52963",
-];
-const stops = () =>
-  wind
-    ? [0, 5, 10, 15, 20, 25, 30, 40, 55, 75]
-    : [-20, -10, -5, 0, 5, 10, 15, 20, 30, 40];
-const rgb = colors.map((c) =>
-  c
-    .slice(1)
-    .match(/../g)
-    .map((n) => parseInt(n, 16)),
-);
-function legend() {
-  const ticks = stops(),
-    format = wind ? speed : temp;
-  $("#legend").innerHTML =
-    "<b>" +
-    unit() +
-    '</b><div class="scale"><i style="background:linear-gradient(to top,' +
-    colors.join(",") +
-    ')"></i><div>' +
-    ticks
-      .reverse()
-      .map((n) => "<span>" + format(n) + "</span>")
-      .join("") +
-    "</div></div>";
+days.pop();
+const last = days.at(-1).at(-1);
+
+const MODELS = {
+  ecmwf: { name: "ECMWF", note: "9km" },
+  gfs: { name: "GFS", note: "13km" },
+  wn3: { name: "WeatherNext 3", note: "AI" },
+};
+// Which file set holds a variable. Null means the model does not offer it.
+function sourceOf(model, name) {
+  if (name.startsWith("wave_")) return "ecmwf_wam025";
+  if (model === "wn3") return SAMPLED.includes(name) ? "samples" : null;
+  if (model === "gfs")
+    return [P, "wind_gusts_10m", "cape", "visibility"].includes(name)
+      ? "ncep_gfs025"
+      : "ncep_gfs013";
+  if (["relative_humidity_2m", "cape"].includes(name)) return "ecmwf_ifs025";
+  if (["wind_gusts_10m", "visibility"].includes(name)) return "ecmwf_ifs";
+  return map.getZoom() >= 4.75 ? "ecmwf_ifs" : "ecmwf_ifs025";
 }
-function size() {
-  W = innerWidth;
-  Ht = innerHeight;
-  for (const c of [heat, lines, labels, flow]) {
-    const d = c === heat || c === flow ? 1 : Math.min(devicePixelRatio, 2);
-    c.canvas.width = W * d;
-    c.canvas.height = Ht * d;
-    c.setTransform(d, 0, 0, d, 0, 0);
-  }
-  timeline();
-}
-function position() {
-  z = map.getZoom();
-  origin = map.project(map.getCenter(), z).subtract([W / 2, Ht / 2]);
-}
-const wrap = (x) => ((((x + 180) % 360) + 360) % 360) - 180;
-function nearest() {
-  const p = map.getCenter().wrap();
-  let best = Infinity,
-    city;
-  for (const c of cities) {
-    let dy = c[1] - p.lat;
-    if (Math.abs(dy) > 1) continue;
-    const dist =
-      dy ** 2 + (wrap(c[2] - p.lng) * Math.cos((p.lat * Math.PI) / 180)) ** 2;
-    if (dist < best) {
-      best = dist;
-      city = c;
-      if (dist < 0.001) break;
-    }
-  }
-  $("#place").textContent = best < 0.13 ? city[0] : "Map point";
-  $("#country").textContent =
-    best < 0.13
-      ? names.of(city[3])
-      : p.lat.toFixed(2) + "°, " + p.lng.toFixed(2) + "°";
-}
-function status(msg) {
-  $("#status").hidden = !msg;
-  $("#status").textContent = msg || "";
-}
-let retryTimer,
-  failed = false,
-  approximate = false;
-function report(err) {
-  failed = true;
-  const wait = cooldown();
-  if (!wait) {
-    status(err.message + " · Retry");
-    return;
-  }
-  const when = new Date(Date.now() + wait).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
+const hash = decodeURIComponent(location.hash.slice(1)).split(",");
+const state = {
+  layer: LAYERS[hash[0]] ? hash[0] : store.get("layer", "wind"),
+  model: store.get("model", "ecmwf"),
+  isobars: store.get("isobars", false),
+  particles:
+    store.get("particles", true) &&
+    !matchMedia("(prefers-reduced-motion: reduce)").matches,
+  index: 0,
+};
+if (!LAYERS[state.layer]) state.layer = "wind";
+if (!MODELS[state.model]) state.model = "ecmwf";
+const offers = (model) =>
+  LAYERS[state.layer].vars.every((v) => sourceOf(model, v)) &&
+  (state.layer !== "waves" || model === "ecmwf");
+const active = () => (offers(state.model) ? state.model : "ecmwf");
+
+// ---- Loading map fields ----
+let revision = 0,
+  frame = {},
+  pendingDraw,
+  retry,
+  detail = null,
+  picked = null;
+function paint() {
+  setFrame(frame);
+  pendingDraw ??= requestAnimationFrame(() => {
+    pendingDraw = null;
+    redrawWeather();
+    showPicker();
   });
-  status("Weather request limit reached. Retrying at " + when);
-  clearTimeout(retryTimer);
-  retryTimer = setTimeout(
-    () => {
-      if (!document.hidden) update();
-    },
+}
+function status(message) {
+  $("#status").hidden = !message;
+  $("#status").textContent = message || "";
+}
+function report(err) {
+  const wait = active() === "wn3" ? cooldown() : 0;
+  if (!wait) return status(err.message + " · Retry");
+  status(
+    "Weather request limit reached. Retrying at " +
+      new Date(Date.now() + wait).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }),
+  );
+  clearTimeout(retry);
+  retry = setTimeout(
+    () => !document.hidden && refresh(),
     Math.min(wait + 300, 2147483647),
   );
 }
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && failed && !cooldown()) update();
-});
-function inGrid(x, y) {
-  if (!grid) return false;
-  const k = 2 ** (grid.zoom - z);
-  const a = (origin.x + x) * k - grid.corner.x,
-    b = (origin.y + y) * k - grid.corner.y;
-  return (
-    a >= 0 &&
-    a <= grid.dx * (grid.n - 1) &&
-    b >= 0 &&
-    b <= grid.dy * (grid.m - 1)
-  );
-}
-async function update() {
-  position();
-  const rev = ++revision;
-  const current = () => rev === revision;
-  failed = false;
-  approximate = false;
+async function refresh() {
+  const token = ++revision,
+    current = () => token === revision,
+    { layer, index } = state,
+    model = active(),
+    def = LAYERS[layer],
+    time = start + index * H,
+    area = bounds();
   status("");
-  const center = map.getCenter();
-  // Snap to world coordinates so a pan only needs the newly visible rows or columns.
-  const zoom = z,
-    worldSize = 256 * 2 ** zoom;
-  const step =
-    worldSize / 2 ** Math.floor(Math.log2((5 * worldSize) / Math.max(W, Ht)));
-  const corner = L.point(
-    Math.floor(origin.x / step) * step,
-    Math.floor(origin.y / step) * step,
-  );
-  const n = Math.ceil((origin.x + W - corner.x) / step) + 1;
-  const m = Math.ceil((origin.y + Ht - corner.y) / step) + 1;
-  const coords = Array.from({ length: n * m }, (_, i) =>
-    map.unproject(corner.add([(i % n) * step, Math.floor(i / n) * step]), zoom),
-  );
-  try {
-    const result = await request([center], start, last, current);
+  $("#loading").hidden = false;
+  if (frame.layer !== layer) frame = { ...frame, extra: null };
+  if (!state.isobars) frame.pressure = null;
+  const apply = (part) => {
     if (!current()) return;
-    point = result[0];
-    card();
-    detail();
-  } catch (err) {
-    if (!current()) return;
-    report(err);
-  }
-  try {
-    const values = await request(coords, start, last, current);
-    if (!current()) return;
-    grid = { n, m, dx: step, dy: step, corner, zoom, values };
-  } catch (err) {
-    if (!current()) return;
-    report(err);
-    if (!inGrid(W / 2, Ht / 2)) grid = null;
-  }
-  if (!point && inGrid(W / 2, Ht / 2)) {
-    approximate = true;
-    point = Array.from({ length: last + 1 }, (_, i) =>
-      sample(W / 2, Ht / 2, i),
-    );
-  }
-  draw();
-  detail();
-}
-function sample(x, y, at = index) {
-  const { n, m, dx, dy, corner, zoom, values } = grid,
-    k = 2 ** (zoom - z);
-  const a = clamp(((origin.x + x) * k - corner.x) / dx, 0, n - 1.001),
-    b = clamp(((origin.y + y) * k - corner.y) / dy, 0, m - 1.001);
-  const i = Math.floor(a) + n * Math.floor(b),
-    fx = a % 1,
-    fy = b % 1;
-  const A = values[i][at],
-    B = values[i + 1][at],
-    C = values[i + n][at],
-    D = values[i + n + 1][at];
-  const mix = (p) =>
-    (A[p] * (1 - fx) + B[p] * fx) * (1 - fy) +
-    (C[p] * (1 - fx) + D[p] * fx) * fy;
-  return {
-    t: mix("t"),
-    speed: mix("speed"),
-    u: mix("u"),
-    v: mix("v"),
-    rain: mix("rain"),
+    frame = { ...frame, ...part };
+    paint();
   };
-}
-const raster = document.createElement("canvas"),
-  rc = raster.getContext("2d");
-function shade() {
-  const w = (raster.width = Math.ceil(W / 5)),
-    h = (raster.height = Math.ceil(Ht / 5)),
-    img = rc.createImageData(w, h),
-    ticks = stops();
-  for (let i = 0; i < w * h; i++) {
-    const x = (i % w) * 5,
-      y = Math.floor(i / w) * 5;
-    if (!inGrid(x, y)) continue;
-    const p = sample(x, y),
-      value = wind ? p.speed : p.t;
-    let j = 0;
-    while (j < 8 && value > ticks[j + 1]) j++;
-    const f = clamp((value - ticks[j]) / (ticks[j + 1] - ticks[j]), 0, 1);
-    for (let c = 0; c < 3; c++)
-      img.data[i * 4 + c] = rgb[j][c] * (1 - f) + rgb[j + 1][c] * f;
-    img.data[i * 4 + 3] = 255;
-  }
-  rc.putImageData(img, 0, 0);
-  heat.clearRect(0, 0, W, Ht);
-  heat.drawImage(raster, 0, 0, W, Ht);
-}
-function draw() {
-  position();
-  if (grid) shade();
-  else heat.clearRect(0, 0, W, Ht);
-  lines.clearRect(0, 0, W, Ht);
-  labels.clearRect(0, 0, W, Ht);
-  flow.clearRect(0, 0, W, Ht);
-  const scale = 2 ** z;
-  lines.save();
-  lines.translate(-origin.x, -origin.y);
-  lines.scale(scale, scale);
-  for (
-    let i = Math.floor(origin.x / (256 * scale));
-    i <= Math.floor((origin.x + W) / (256 * scale));
-    i++
-  ) {
-    lines.save();
-    lines.translate(256 * i, 0);
-    lines.lineWidth = 1.25 / scale;
-    lines.strokeStyle = "#0c283fa6";
-    lines.stroke(borders);
-    lines.restore();
-  }
-  lines.restore();
-  const taken = [],
-    small = W < 730;
-  labels.textAlign = "center";
-  labels.shadowColor = "#122342";
-  labels.shadowBlur = 4;
-  labels.shadowOffsetY = 1;
-  labels.fillStyle = "white";
-  for (const c of cities) {
-    const p = project([c[2], c[1]]),
-      y = p.y * scale - origin.y;
-    if (y < 0 || y > Ht) continue;
-    let x = p.x * scale - origin.x;
-    x -= Math.round((x - W / 2) / (256 * scale)) * 256 * scale;
-    const half = Math.max(22, c[0].length * 4.2);
-    if (x < half || x > W - half || y < (small ? 82 : 101) || y > Ht - 137)
-      continue;
-    if (x + half > W - 88 && (y < 285 || y > Ht - 465)) continue;
-    if ((x + half > W - 112 && y < 130) || (x - half < 158 && y > Ht - 214))
-      continue;
-    if (
-      (Math.abs(x - W / 2) < half + 106 &&
-        y > Ht / 2 - 185 &&
-        y < Ht / 2 - 3) ||
-      (Math.abs(x - W / 2) < half + 34 && Math.abs(y - Ht / 2) < 47)
-    )
-      continue;
-    if (
-      taken.some(
-        ([a, b]) =>
-          Math.abs(x - a) < (small ? 101 : 126) &&
-          Math.abs(y - b) < (small ? 73 : 83),
-      )
-    )
-      continue;
-    taken.push([x, y]);
-    labels.font = "600 " + (small ? 12 : 14) + "px Inter Variable, sans-serif";
-    labels.fillText(c[0], x, y);
-    labels.fillText(c[0], x, y);
-    if (inGrid(x, y)) {
-      labels.font =
-        "700 " + (small ? 15 : 17) + "px Inter Variable, sans-serif";
-      labels.fillText(reading(sample(x, y)), x, y + 19);
+  try {
+    if (model === "wn3") {
+      await loadSamples(start, last, current);
+      if (!current()) return;
+      const get = (name) => sampledField(name, index);
+      apply({
+        layer,
+        main: def.vars.map(get),
+        factor: layer === "rain" ? 3 : 1,
+        extra: layer === "clouds" ? get("precipitation") : null,
+        extraFactor: 3,
+        wind: [get(U), get(V)],
+        temp: get(T),
+        pressure: state.isobars ? get(P) : null,
+      });
+      return;
     }
+    const fields = await import("./fields.js");
+    const load = (name, light) => {
+      let source = sourceOf(model, name);
+      // Labels, particles and isobars do not need the 9 km grid.
+      if (light && source === "ecmwf_ifs") source = "ecmwf_ifs025";
+      return fields.load(source, name, time, area);
+    };
+    const main = Promise.all(def.vars.map((v) => load(v)));
+    const jobs = [
+      main.then((r) =>
+        apply({
+          layer,
+          main: r.map((x) => x.field),
+          factor: layer === "rain" ? 3 / r[0].step.hours : 1,
+          ...(layer === "wind" && { wind: r.map((x) => x.field) }),
+          ...(layer === "temp" && { temp: r[0].field }),
+        }),
+      ),
+    ];
+    const side = (job) => jobs.push(job.catch((err) => console.warn(err)));
+    if (layer === "waves")
+      side(
+        load("wave_direction").then(({ field }) =>
+          apply({ wind: fields.direction(field).map((f) => scaled(f, 9)) }),
+        ),
+      );
+    else if (layer !== "wind")
+      side(
+        Promise.all([load(U, true), load(V, true)]).then((r) =>
+          apply({ wind: r.map((x) => x.field) }),
+        ),
+      );
+    if (layer !== "temp")
+      side(load(T, true).then((r) => apply({ temp: r.field })));
+    if (state.isobars)
+      side(load(P, true).then((r) => apply({ pressure: r.field })));
+    if (def.extra)
+      side(
+        Promise.all([load(def.extra), main]).then(([r]) =>
+          apply({ extra: r.field, extraFactor: 3 / r.step.hours }),
+        ),
+      );
+    await Promise.all(jobs);
+  } catch (err) {
+    if (current()) report(err);
+  } finally {
+    if (current()) $("#loading").hidden = true;
   }
-  card();
 }
-function card() {
-  const p = point?.[index];
-  $("#value").innerHTML = p
-    ? (approximate ? "≈" : "") +
-      reading(p) +
-      "<em>" +
-      unit().replace("°", "") +
-      "</em>"
-    : failed
-      ? "—"
-      : "…";
-}
-let particles = [],
-  prev = 0;
-function animate(now) {
-  requestAnimationFrame(animate);
-  if (!grid || !$("#animation").checked || now - prev < 32) return;
-  prev = now;
-  flow.globalCompositeOperation = "destination-out";
-  flow.fillStyle = "#0003";
-  flow.fillRect(0, 0, W, Ht);
-  flow.globalCompositeOperation = "source-over";
-  flow.beginPath();
-  for (let i = 0; i < (W * Ht) / 370; i++) {
-    let p = particles[i];
-    if (!p || p.life-- <= 0 || p.x < 0 || p.y < 0 || p.x > W || p.y > Ht)
-      p = particles[i] = {
-        x: Math.random() * W,
-        y: Math.random() * Ht,
-        life: Math.random() * 50,
-      };
-    if (!inGrid(p.x, p.y)) continue;
-    const s = sample(p.x, p.y),
-      k = 3 / (17 + s.speed);
-    flow.moveTo(p.x, p.y);
-    p.x += s.u * k;
-    p.y += s.v * k;
-    flow.lineTo(p.x, p.y);
-  }
-  flow.strokeStyle = wind ? "#ffffffa8" : "#ffffff61";
-  flow.lineWidth = 1.2;
-  flow.stroke();
-}
-function timeline() {
-  days.innerHTML = times
-    .map(
-      (g, i) =>
-        '<button style="left:' +
-        Math.max(2, ((g[0] + g.at(-1)) * 50) / last) +
-        '%" class="' +
-        (g.includes(index) ? "active" : "") +
-        '" data-day="' +
-        i +
-        '">' +
-        (i
-          ? day(g[0]) + (W > 730 ? " " + date(g[0]).getDate() : "")
-          : "Today") +
-        "</button>",
-    )
-    .join("");
-  $("#hours").innerHTML = times
-    .flat()
-    .filter((i) => date(i).getHours() % (W < 730 ? 12 : W < 1100 ? 6 : 3) === 0)
-    .map(
-      (i) =>
-        '<span style="left:' + (100 * i) / last + '%">' + hour(i) + "</span>",
-    )
-    .join("");
-  $("output").textContent = day(index) + " " + hour(index) + ":00";
-  $("output").style.left =
-    "min(" + (100 * index) / last + "%, calc(100% - 24px))";
-  range.value = index;
-}
-function seek(i) {
-  index = +i;
-  timeline();
-  draw();
-}
-function stop() {
-  clearInterval(timer);
-  timer = null;
-  $("#play").innerHTML = '<i data-lucide="play"></i>';
-  $("#play").ariaLabel = "Play forecast";
-  icons();
-}
-$("#play").onclick = () => {
-  if (timer) return stop();
-  timer = setInterval(() => seek((index + 1) % (last + 1)), 650);
-  $("#play").ariaLabel = "Pause forecast";
-  $("#play").innerHTML = '<i data-lucide="pause"></i>';
-  icons();
+const scaled = (field, k) => ({
+  data: field.data,
+  row(lat, lons, out, at) {
+    field.row(lat, lons, out, at);
+    for (let i = 0; i < lons.length; i++) out[at + i] *= k;
+  },
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !$("#status").hidden && !cooldown()) refresh();
+});
+
+// ---- Layers, models and legend ----
+const swatch = (ramp) => {
+  const at = (f) => css(ramp, ramp[Math.round(f * (ramp.length - 1))][0]);
+  return `radial-gradient(circle at 68% 30%,${at(0.95)},${at(0.72)} 28%,${at(0.5)} 52%,${at(0.25)} 85%)`;
 };
+function layerButtons(list) {
+  return list
+    .map(
+      ([id, l]) =>
+        `<button data-layer="${id}" aria-pressed="${id === state.layer}"><span>${l.name}</span><b style="background:${swatch(l.ramp)}">${icon(l.icon)}</b></button>`,
+    )
+    .join("");
+}
+function showLayers() {
+  const all = Object.entries(LAYERS);
+  $("#overlays").innerHTML =
+    layerButtons(all.filter(([id, l]) => !l.more || id === state.layer)) +
+    '<button id="more"><span>More layers...</span></button>';
+  const model = active();
+  $("#models").innerHTML = Object.entries(MODELS)
+    .map(
+      ([id, m]) =>
+        `<button data-model="${id}" aria-pressed="${id === model}" ${offers(id) ? "" : 'disabled title="This layer is not available in ' + m.name + '"'}>${id === "ecmwf" && state.layer === "waves" ? "ECMWF WAM<small>25km</small>" : m.name + "<small>" + m.note + "</small>"}</button>`,
+    )
+    .join("");
+  $("#isobars").ariaChecked = state.isobars;
+  $("#animation").ariaChecked = state.particles;
+  const { ticks, ramp, unit: group } = LAYERS[state.layer],
+    n = ticks.length + 1,
+    stops = [css(ramp, ticks[0]) + " 0%"];
+  ticks.forEach((v, i) => {
+    stops.push(css(ramp, v) + " " + (100 * (i + 1.5)) / n + "%");
+    if (i < ticks.length - 1)
+      for (const f of [0.25, 0.5, 0.75])
+        stops.push(
+          css(ramp, v + (ticks[i + 1] - v) * f) +
+            " " +
+            (100 * (i + 1.5 + f)) / n +
+            "%",
+        );
+  });
+  $("#legend").style.background =
+    "linear-gradient(90deg," + stops.join(",") + ")";
+  $("#legend").innerHTML =
+    `<span>${unit(group)}</span>` +
+    ticks.map((v) => `<span>${format(group, v)}</span>`).join("");
+  icons();
+}
+function setLayer(id) {
+  state.layer = id;
+  store.set("layer", id);
+  showLayers();
+  drawer(null);
+  address();
+  refresh();
+}
+function setModel(id) {
+  state.model = id;
+  store.set("model", id);
+  showLayers();
+  refresh();
+  loadHome();
+  if (detail) openDetail(detail.lat, detail.lon, detail.title);
+}
+function cycleUnit(group) {
+  const all = unitOptions(group);
+  setUnit(group, all[(all.indexOf(unit(group)) + 1) % all.length]);
+  unitsChanged();
+}
+function unitsChanged() {
+  showLayers();
+  paint();
+  showPicker();
+  showHome();
+  if (detail?.data) showDetail(true);
+}
+$("#overlays").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (b?.id === "more") drawer("menu");
+  else if (b) setLayer(b.dataset.layer);
+};
+$("#models").onclick = (e) => {
+  const b = e.target.closest("[data-model]");
+  if (b) setModel(b.dataset.model);
+};
+$("#legend").onclick = () => cycleUnit(LAYERS[state.layer].unit);
+$("#isobars").onclick = () => {
+  state.isobars = !state.isobars;
+  store.set("isobars", state.isobars);
+  showLayers();
+  if (!state.isobars) {
+    frame = { ...frame, pressure: null };
+    paint();
+  }
+  refresh();
+};
+$("#animation").onclick = () => {
+  state.particles = !state.particles;
+  store.set("particles", state.particles);
+  setParticles(state.particles);
+  showLayers();
+};
+
+// ---- Menu drawer ----
+const unitNames = {
+  temp: "Temperature",
+  wind: "Wind",
+  rain: "Rain",
+  pressure: "Pressure",
+  height: "Waves",
+  distance: "Visibility",
+};
+function drawer(mode) {
+  const panel = $("#drawer");
+  panel.hidden = !mode;
+  $("#menu").ariaExpanded = !!mode;
+  document.body.classList.toggle("menu-open", !!mode);
+  if (!mode) return;
+  panel.innerHTML =
+    `<header><strong>${mode === "info" ? "Data sources" : "Menu"}</strong><button data-close aria-label="Close menu">${icon("x")}</button></header>` +
+    (mode === "info"
+      ? ""
+      : `<h2>Layers</h2><div class="grid">${layerButtons(Object.entries(LAYERS))}</div>
+    <h2>Forecast model</h2><div class="choice">${Object.entries(MODELS)
+      .map(
+        ([id, m]) =>
+          `<button data-model="${id}" aria-pressed="${id === active()}" ${offers(id) ? "" : "disabled"}>${m.name}</button>`,
+      )
+      .join("")}</div>
+    <h2>Display</h2><div class="choice"><button data-toggle="isobars" aria-pressed="${state.isobars}">Pressure isolines</button><button data-toggle="animation" aria-pressed="${state.particles}">Particles animation</button></div>
+    <h2>Units</h2>${Object.entries(unitNames)
+      .map(
+        ([g, name]) =>
+          `<div class="units"><span>${name}</span><div class="choice">${unitOptions(
+            g,
+          )
+            .map(
+              (u) =>
+                `<button data-group="${g}" data-value="${u}" aria-pressed="${u === unit(g)}">${u}</button>`,
+            )
+            .join("")}</div></div>`,
+      )
+      .join("")}`) +
+    `<h2>About</h2><p>Forecasts from ECMWF IFS and WAM, NOAA GFS and Google WeatherNext 3 through <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a> (CC BY 4.0). WeatherNext 3 map colors are interpolated from about 60 sampled points per view. Forecasts are informational.</p>
+    <p>Boundaries from Natural Earth. Cities adapted from <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> (CC BY 4.0). Relief by Esri, USGS and NOAA. Map times use your device time zone.</p>`;
+  icons();
+}
+$("#menu").onclick = () => drawer($("#drawer").hidden ? "menu" : null);
+$("#info").onclick = () => drawer("info");
+$("#drawer").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const { layer, model, group, value, toggle } = b.dataset;
+  if (layer) return setLayer(layer);
+  if (model) setModel(model);
+  else if (toggle) $("#" + toggle).click();
+  else if (group) {
+    setUnit(group, value);
+    unitsChanged();
+  } else return drawer(null);
+  const top = $("#drawer").scrollTop;
+  drawer("menu");
+  $("#drawer").scrollTop = top;
+};
+
+// ---- Timeline ----
+const range = $("#track input"),
+  scroller = $("#scroller");
+range.max = last;
+const DAY = 150;
+function showTimeline() {
+  const mobile = small();
+  $("#track").style.width = mobile ? ((last + 1) / 24) * DAY + "px" : "";
+  $("#days").innerHTML = days
+    .map((g, i) => {
+      const d = date(g[0]),
+        long = mobile || i < 2;
+      return `<button data-day="${i}" style="flex:${g.length} 1 0">${g.length > 6 || mobile ? `${d.toLocaleDateString("en", { weekday: long && g.length > 12 ? (mobile ? "long" : "short") : "short" })} <span>${d.getDate()}</span>` : ""}</button>`;
+    })
+    .join("");
+  showTime();
+}
+let selfScroll = 0;
+function showTime(scroll = true) {
+  const share = (100 * state.index) / (last + 1);
+  $("#progress i").style.width = share + "%";
+  const text = hourText(date(state.index).getHours());
+  $("#track output").textContent = text;
+  $("#track output").style.left = small() ? "" : share + "%";
+  range.value = state.index;
+  range.ariaValueText =
+    date(state.index).toLocaleDateString("en", { weekday: "long" }) +
+    " " +
+    text;
+  if (small() && scroll) {
+    selfScroll = Date.now();
+    scroller.scrollLeft = (state.index / 24) * DAY;
+  }
+  cursor();
+}
+let timer;
+function seek(i, { delay = 0, scroll = true } = {}) {
+  i = Math.max(0, Math.min(last, Math.round(i)));
+  if (i === state.index && !delay) return showTime(scroll);
+  state.index = i;
+  showTime(scroll);
+  clearTimeout(timer);
+  timer = setTimeout(refresh, delay);
+}
 range.oninput = () => {
   stop();
-  seek(range.value);
+  seek(+range.value, { delay: 160 });
 };
-days.onclick = (e) => {
-  if (e.target.dataset.day) {
-    stop();
-    seek(times[e.target.dataset.day][0]);
-  }
-};
-$("#now").onclick = () => {
+// The native range snaps to its thumb. Read the pointer directly instead.
+$("#track").onpointerdown = (e) => {
+  if (small()) return;
+  const box = $("#track").getBoundingClientRect();
+  const at = (ev) => ((ev.clientX - box.left) / box.width) * (last + 1);
   stop();
-  seek(0);
-};
-function detail() {
-  const panel = $("#detail");
-  if (panel.hidden) return;
-  panel.innerHTML =
-    '<div class="reading"><strong>' +
-    $("#place").textContent +
-    ' · Forecast</strong><button aria-label="Close forecast"><i data-lucide="x"></i></button></div>';
-  panel.querySelector("button").onclick = closeDetail;
-  if (!point) {
-    panel.append(
-      failed
-        ? "Forecast unavailable. Check the map for retry details."
-        : "Loading forecast…",
-    );
-    icons();
-    return;
-  }
-  if (approximate) panel.append("Estimated from nearby cached forecasts");
-  panel.insertAdjacentHTML(
-    "beforeend",
-    '<div class="strip">' +
-      times
-        .map((g, i) => {
-          const t = g.map((k) => temp(point[k].t));
-          return (
-            '<button class="' +
-            (i === detailDay ? "on" : "") +
-            '" data-detail="' +
-            i +
-            '">' +
-            (i ? day(g[0]) : "Today") +
-            "<small>" +
-            Math.max(...t) +
-            "° / " +
-            Math.min(...t) +
-            "°</small></button>"
-          );
-        })
-        .join("") +
-      '</div><div class="strip hour">' +
-      times[detailDay]
-        .map((k) => {
-          const p = point[k];
-          return (
-            '<button data-time="' +
-            k +
-            '">' +
-            hour(k) +
-            ":00<b>" +
-            reading(p, false) +
-            '</b><span><i data-lucide="navigation" style="transform:rotate(' +
-            ((Math.atan2(p.u, -p.v) * 180) / Math.PI - 45) +
-            'deg)"></i>' +
-            speed(p.speed) +
-            " " +
-            $("#speed").value +
-            '</span><span><i data-lucide="droplet"></i>' +
-            (p.rain?.toFixed(1) ?? "—") +
-            " mm</span></button>"
-          );
-        })
-        .join("") +
-      "</div>",
+  e.preventDefault();
+  seek(at(e), { delay: 1 });
+  const move = (ev) => seek(at(ev), { delay: 160 });
+  addEventListener("pointermove", move);
+  addEventListener(
+    "pointerup",
+    () => removeEventListener("pointermove", move),
+    { once: true },
   );
+};
+scroller.onscroll = () => {
+  if (!small() || Date.now() - selfScroll < 120) return;
+  stop();
+  const i = Math.round((scroller.scrollLeft / DAY) * 24);
+  if (i !== state.index) seek(i, { delay: 180, scroll: false });
+};
+$("#days").onclick = (e) => {
+  const b = e.target.closest("[data-day]");
+  if (!b || (!small() && e.detail)) return;
+  stop();
+  const g = days[b.dataset.day];
+  seek(g.find((i) => date(i).getHours() === 12) ?? g[0]);
+};
+let playing = 0;
+function stop() {
+  if (!playing) return;
+  playing = 0;
+  playButton();
+}
+function playButton() {
+  $("#play").innerHTML = icon(playing ? "pause" : "play");
+  $("#play").ariaLabel = playing ? "Pause forecast" : "Play forecast";
   icons();
-  panel.querySelectorAll("[data-detail]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        detailDay = +b.dataset.detail;
-        detail();
-      }),
-  );
-  panel.querySelectorAll("[data-time]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        seek(b.dataset.time);
-        closeDetail();
-      }),
-  );
-  const selected = panel.querySelector('[data-time="' + index + '"]');
-  if (selected) selected.parentElement.scrollLeft = selected.offsetLeft - 24;
 }
-function closeDetail() {
-  $("#detail").hidden = true;
-  $("footer").hidden = false;
-  $("#card").hidden = false;
+$("#play").onclick = async () => {
+  if (playing) return stop();
+  const run = (playing = Date.now());
+  playButton();
+  while (playing === run) {
+    const tick = Date.now();
+    // Wait for each frame, so slow connections never skip weather.
+    state.index = state.index + 3 > last ? 0 : state.index + 3;
+    showTime();
+    await refresh();
+    await new Promise((r) =>
+      setTimeout(r, Math.max(60, 550 - Date.now() + tick)),
+    );
+  }
+};
+
+// ---- Picker ----
+function showPicker() {
+  const box = $("#picker");
+  box.hidden = !picked || !!detail;
+  $("#pin").hidden = !detail;
+  const spot = detail || picked;
+  if (!spot) return;
+  const p = map.latLngToContainerPoint(nearestTurn(spot));
+  const el = detail ? $("#pin") : box;
+  el.style.transform = `translate(${p.x}px,${p.y}px)`;
+  if (detail) return;
+  const def = LAYERS[state.layer];
+  box.querySelector(".title").textContent = def.name;
+  let html = "…";
+  if (frame.main && frame.layer === state.layer) {
+    const [a, b] = frame.main.map((f) => sampleAt(f, spot.lat, spot.lon));
+    const v = def.value(a * (frame.factor || 1), b);
+    const u = unit(def.unit) + (def.unit === "rain" ? " / 3h" : "");
+    html =
+      v === v
+        ? (state.layer === "wind"
+            ? windArrow((Math.atan2(-a, -b) * 180) / Math.PI)
+            : "") + `<b>${format(def.unit, v)}</b> <u>${u}</u>`
+        : "No data";
+  }
+  $("#value").innerHTML = html;
 }
-$("#forecast").onclick = () => {
-  stop();
-  detailDay = times.findIndex((g) => g.includes(index));
+// Show the copy of a longitude closest to the current view.
+function nearestTurn({ lat, lon }) {
+  const c = map.getCenter().lng;
+  return [lat, lon + 360 * Math.round((c - lon) / 360)];
+}
+function pick(lat, lon) {
+  picked = { lat, lon };
+  document.body.classList.add("picking");
+  showPicker();
+}
+function unpick() {
+  picked = null;
+  document.body.classList.remove("picking");
+  showPicker();
+}
+$("#unpick").onclick = unpick;
+$("#value").onclick = (e) => {
+  if (e.target.tagName === "U") cycleUnit(LAYERS[state.layer].unit);
+};
+$("#open").onclick = () => openDetail(picked.lat, picked.lon);
+$("#picker").onpointerdown = (e) => {
+  if (e.target.closest("button,u")) return;
+  e.preventDefault();
+  const from = map.latLngToContainerPoint(nearestTurn(picked));
+  const move = (ev) => {
+    const p = map
+      .containerPointToLatLng([
+        from.x + ev.clientX - e.clientX,
+        from.y + ev.clientY - e.clientY,
+      ])
+      .wrap();
+    pick(p.lat, p.lng);
+  };
+  addEventListener("pointermove", move);
+  addEventListener(
+    "pointerup",
+    () => removeEventListener("pointermove", move),
+    { once: true },
+  );
+};
+
+// ---- Location forecast ----
+let step = store.get("step", 3),
+  tab = "basic",
+  sheet = null;
+async function openDetail(lat, lon, title) {
+  const place = title || placeName(lat, lon).name;
+  const spot = (detail = { lat, lon, title: place });
+  picked = null;
+  document.body.classList.add("detail-open");
+  document.body.classList.remove("picking");
   $("#detail").hidden = false;
-  $("footer").hidden = true;
-  $("#card").hidden = true;
-  detail();
-};
-function layer(v) {
-  wind = v;
-  $("#temp").classList.toggle("on", !v);
-  $("#wind").classList.toggle("on", v);
-  legend();
-  draw();
-  detail();
+  input.value = place;
+  showDetail();
+  reveal();
+  showPicker();
+  address();
+  try {
+    const data = await pointForecast(state.model, lat, lon, start, last);
+    if (detail !== spot) return;
+    spot.data = data;
+  } catch (err) {
+    if (detail !== spot) return;
+    spot.error = err.message;
+  }
+  showDetail();
 }
-$("#temp").onclick = () => layer(false);
-$("#wind").onclick = () => layer(true);
-$("#settings").onclick = () => ($("#options").hidden = !$("#options").hidden);
-$("#options").onchange = () => layer(wind);
-$("#plus").onclick = () => map.zoomIn();
-$("#minus").onclick = () => map.zoomOut();
-$("#locate").onclick = () =>
-  navigator.geolocation.getCurrentPosition(
-    (p) => map.setView([p.coords.latitude, p.coords.longitude], 8),
-    () => status("Location unavailable · Dismiss"),
+// Keep the point visible above the panel.
+function reveal() {
+  const room = innerHeight - $("#detail").offsetHeight,
+    p = map.latLngToContainerPoint(nearestTurn(detail));
+  if (p.y > room - 40 || p.y < 60 || p.x < 20 || p.x > innerWidth - 20)
+    map.panBy([p.x - innerWidth / 2, p.y - room / 2], { animate: false });
+}
+function showDetail(keep) {
+  const { data, error } = detail,
+    pane = $("#scroll"),
+    left = keep ? pane.scrollLeft : 0;
+  $("#tabs").innerHTML =
+    `<button data-step role="switch" aria-checked="${step === 1}">1h forecast</button>
+    <button data-tab="basic" aria-pressed="${tab === "basic"}">${icon("cloud-sun")}Basic</button>
+    <button data-tab="meteogram" aria-pressed="${tab === "meteogram"}">${icon("chart-spline")}Meteogram</button>
+    <label>Source: <select aria-label="Forecast source">${Object.entries(MODELS)
+      .map(
+        ([id, m]) =>
+          `<option value="${id}" ${id === state.model ? "selected" : ""}>${m.name}</option>`,
+      )
+      .join("")}</select></label>`;
+  $("#detail .note").textContent =
+    error ||
+    (!data
+      ? "Loading forecast…"
+      : data.estimated
+        ? "Estimated from nearby samples"
+        : data.device
+          ? "Times in your time zone"
+          : "Times local to " + detail.title);
+  sheet = data ? table(data, step, tab) : null;
+  $("#rows").innerHTML = sheet?.legend || "";
+  pane.innerHTML = sheet?.html || "";
+  pane.scrollLeft = left;
+  icons();
+  cursor(!keep);
+}
+function cursor(scroll) {
+  const line = $("#cursor");
+  if (!line || !sheet?.cols.length) return;
+  const x =
+    ((start + state.index * H - sheet.cols[0].time) / (step * H) + 0.5) * COL;
+  line.style.left = Math.max(0, x) + "px";
+  $("#moment").textContent = hourText(
+    new Date(start + state.index * H + detail.data.offset).getUTCHours(),
   );
-$("#status").onclick = () => {
-  status("");
-  update();
+  const pane = $("#scroll");
+  if (scroll || x < pane.scrollLeft || x > pane.scrollLeft + pane.clientWidth)
+    pane.scrollLeft = Math.max(0, x - 60);
+  moment();
+}
+// The time bubble sits above the table and follows its scroll position.
+function moment() {
+  const pane = $("#scroll"),
+    x = parseFloat($("#cursor")?.style.left) - pane.scrollLeft;
+  $("#moment").hidden = !(x >= 0 && x <= pane.clientWidth);
+  $("#moment").style.left = pane.offsetLeft + x + "px";
+}
+$("#scroll").onscroll = moment;
+function closeDetail() {
+  if (!detail) return;
+  detail = null;
+  sheet = null;
+  $("#detail").hidden = true;
+  document.body.classList.remove("detail-open");
+  input.value = home.name;
+  showPicker();
+  address();
+}
+$("#close").onclick = closeDetail;
+$("#tabs").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.tab) tab = b.dataset.tab;
+  else {
+    step = step === 1 ? 3 : 1;
+    store.set("step", step);
+  }
+  showDetail();
+  reveal();
 };
+$("#tabs").onchange = (e) => setModel(e.target.value);
+$("#rows").onclick = (e) => {
+  if (e.target.dataset.unit) cycleUnit(e.target.dataset.unit);
+};
+$("#scroll").onclick = (e) => {
+  if (!sheet || dragged) return;
+  const x = e.clientX - $(".sheet").getBoundingClientRect().left,
+    c = sheet.cols[Math.floor(x / COL)];
+  if (!c) return;
+  stop();
+  seek((c.time - start) / H);
+};
+let dragged = false;
+$("#scroll").onpointerdown = (e) => {
+  dragged = false;
+  if (e.pointerType !== "mouse") return;
+  const pane = $("#scroll"),
+    from = pane.scrollLeft;
+  const move = (ev) => {
+    if (Math.abs(ev.clientX - e.clientX) > 4) dragged = true;
+    if (dragged) pane.scrollLeft = from + e.clientX - ev.clientX;
+  };
+  addEventListener("pointermove", move);
+  addEventListener(
+    "pointerup",
+    () => removeEventListener("pointermove", move),
+    { once: true },
+  );
+};
+
+// ---- Search and home location ----
 const input = $(".search input"),
   results = $("#results");
+let home, homeData;
+async function loadHome() {
+  const spot = home;
+  try {
+    const data = await pointForecast(
+      state.model,
+      spot.lat,
+      spot.lon,
+      start,
+      last,
+    );
+    if (home === spot) homeData = data;
+  } catch {
+    if (home === spot) homeData = null;
+  }
+  showHome();
+}
+function showHome() {
+  const el = $("#widget");
+  el.hidden = !homeData;
+  if (!homeData) return;
+  const now =
+    homeData.hours.find((p) => p.time >= start) || homeData.hours.at(-1);
+  el.innerHTML = `<div class="now"><strong>${format("temp", now.t)}<sup>°</sup></strong><small>${windArrow(now.dir)}${format("wind", now.wind)} ${unit("wind")}</small></div><div class="week">${widget(homeData)}</div>`;
+}
+function setHome(spot) {
+  home = spot;
+  homeData = null;
+  store.set("home", spot);
+  input.value = detail ? detail.title : spot.name;
+  loadHome();
+}
+$("#widget").onclick = () => {
+  map.setView([home.lat, home.lon], map.getZoom(), { animate: false });
+  openDetail(home.lat, home.lon, home.name);
+};
+$("#go-home").onclick = () =>
+  map.setView([home.lat, home.lon], map.getZoom(), { animate: false });
+$("#locate").onclick = () =>
+  navigator.geolocation.getCurrentPosition(
+    ({ coords: { latitude: lat, longitude: lon } }) => {
+      setHome({ lat, lon, name: placeName(lat, lon).name });
+      map.setView([lat, lon], Math.max(map.getZoom(), 7), { animate: false });
+    },
+    () => status("Location unavailable · Dismiss"),
+  );
+input.onfocus = () => input.select();
 input.oninput = () => {
-  const q = input.value.trim().toLowerCase();
+  const found = searchCities(input.value);
   results.replaceChildren();
-  results.hidden = !q;
-  if (!q) return;
-  for (const c of cities
-    .filter((c) => c[0].toLowerCase().startsWith(q))
-    .sort(
-      (a, b) =>
-        (a[0].length === q.length ? 0 : 1) - (b[0].length === q.length ? 0 : 1),
-    )
-    .slice(0, 5)) {
-    const b = document.createElement("button");
-    b.textContent = c[0] + ", " + names.of(c[3]);
+  results.hidden = !input.value.trim();
+  for (const c of found) {
+    const b = document.createElement("button"),
+      country = document.createElement("small");
+    country.textContent = c.country;
+    b.append(c.name, country);
     b.onclick = () => {
-      map.setView([c[1], c[2]], 7, { animate: false });
       results.hidden = true;
-      input.value = "";
       input.blur();
+      map.setView([c.lat, c.lon], Math.max(6, map.getZoom()), {
+        animate: false,
+      });
+      openDetail(c.lat, c.lon, c.name);
     };
     results.append(b);
   }
-  if (!results.childElementCount) results.textContent = "No cities found";
+  if (!found.length) results.textContent = "No cities found";
 };
+input.onblur = () =>
+  setTimeout(() => {
+    if (document.activeElement !== input)
+      input.value = detail ? detail.title : home.name;
+  }, 200);
+
+// ---- Map events ----
+let settle;
+function address() {
+  const c = map.getCenter().wrap();
+  history.replaceState(
+    null,
+    "",
+    "#" +
+      [
+        state.layer,
+        c.lat.toFixed(3),
+        c.lng.toFixed(3),
+        +map.getZoom().toFixed(2),
+      ].join(","),
+  );
+}
+const valid =
+  hash.length > 3 && hash.slice(1, 4).every((v) => isFinite(v) && v);
+map.setView(
+  valid ? [+hash[1], +hash[2]] : [48.8566, 2.3522],
+  valid ? +hash[3] : 5,
+);
+map.on("click", (e) => {
+  if (!$("#drawer").hidden) return drawer(null);
+  const p = e.latlng.wrap();
+  if (detail) openDetail(p.lat, p.lng);
+  else pick(p.lat, p.lng);
+});
+map.on("movestart", () => clearTimeout(settle));
+map.on("move", () => {
+  follow();
+  showPicker();
+});
+map.on("moveend", () => {
+  draw();
+  address();
+  showLayers();
+  clearTimeout(settle);
+  settle = setTimeout(refresh, active() === "wn3" ? 750 : 180);
+});
+map.on("resize", () => {
+  resize();
+  draw();
+  showTimeline();
+  showPicker();
+  clearTimeout(settle);
+  settle = setTimeout(refresh, 250);
+});
+$("#plus").onclick = () => map.zoomIn(1);
+$("#minus").onclick = () => map.zoomOut(1);
+$("#full").onclick = () =>
+  document.fullscreenElement
+    ? document.exitFullscreen()
+    : document.documentElement.requestFullscreen?.();
+$("#status").onclick = () => refresh();
 document.onkeydown = (e) => {
-  if (e.key === "/" && document.activeElement !== input) {
+  const typing = document.activeElement === input;
+  if (e.key === "/" && !typing) {
     e.preventDefault();
     input.focus();
   }
-  if (e.key === "Enter" && document.activeElement === input)
-    results.querySelector("button")?.click();
+  if (e.key === "Enter" && typing) results.querySelector("button")?.click();
   if (e.key === "Escape") {
-    results.hidden = true;
-    $("#options").hidden = true;
-    closeDetail();
+    if (!results.hidden) results.hidden = true;
+    else if (!$("#drawer").hidden) drawer(null);
+    else if (detail) closeDetail();
+    else unpick();
     input.blur();
   }
 };
 document.addEventListener("pointerdown", (e) => {
-  if (!e.target.closest(".search")) results.hidden = true;
-  if (!e.target.closest("#options,#settings")) $("#options").hidden = true;
+  if (!e.target.closest("#home")) results.hidden = true;
 });
-map.on("click", (e) => map.panTo(e.latlng, { animate: false }));
-map.on("movestart", () => {
-  clearTimeout(debounce);
-  revision++;
-  failed = false;
-  point = null;
-  card();
-  closeDetail();
-});
-let frame;
-map.on("move", () => {
-  if (!frame)
-    frame = requestAnimationFrame(() => {
-      frame = null;
-      draw();
-      nearest();
-    });
-});
-map.on("moveend", () => {
-  position();
-  nearest();
-  clearTimeout(debounce);
-  debounce = setTimeout(update, 750);
-});
-map.on("resize", () => {
-  size();
-  draw();
-});
-$("#animation").checked = !matchMedia("(prefers-reduced-motion: reduce)")
-  .matches;
-size();
-stop();
-legend();
-nearest();
+
+resize();
+setFrame(frame);
+setParticles(state.particles);
+showLayers();
+showTimeline();
+icons();
 draw();
-update();
-requestAnimationFrame(animate);
-document.fonts.ready.then(draw);
+const middle = map.getCenter();
+setHome(
+  store.get("home", null) || {
+    lat: middle.lat,
+    lon: middle.lng,
+    name: placeName(middle.lat, middle.lng).name,
+  },
+);
+refresh();

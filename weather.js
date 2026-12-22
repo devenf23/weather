@@ -11,11 +11,18 @@ function read(key) {
 function save(key, value) {
   memory.set(key, value);
   if (memory.size > 400) memory.delete(memory.keys().next().value);
+  const text = JSON.stringify(value);
   try {
-    localStorage.setItem(prefix + key, JSON.stringify(value));
-  } catch {}
+    localStorage.setItem(prefix + key, text);
+  } catch {
+    // Storage is full. Drop the oldest samples so the cooldown still persists.
+    prune(150);
+    try {
+      localStorage.setItem(prefix + key, text);
+    } catch {}
+  }
 }
-function prune() {
+function prune(keep = 350) {
   try {
     const keys = Object.keys(localStorage).filter((k) =>
       k.startsWith(prefix + "data:"),
@@ -24,7 +31,7 @@ function prune() {
       .map((k) => [k, read(k.slice(prefix.length))?.time || 0])
       .sort((a, b) => b[1] - a[1]);
     entries.forEach(([key, time], i) => {
-      if (i >= 350 || Date.now() - time > hour) localStorage.removeItem(key);
+      if (i >= keep || Date.now() - time > hour) localStorage.removeItem(key);
     });
   } catch {}
 }
@@ -44,7 +51,7 @@ function rateLimit(res, reason) {
       : 65000;
   save("until", Date.now() + Math.max(1000, delay > 0 ? delay : fallback));
 }
-function decode(h, start, last) {
+function decode(h, start, last, extra) {
   const offset = h.time.indexOf(start / 1000);
   if (offset < 0 || offset + last >= h.time.length) return;
   const series = [];
@@ -64,16 +71,24 @@ function decode(h, start, last) {
       u: -speed * Math.sin(a),
       v: speed * Math.cos(a),
       rain: h.precipitation[k],
-      rainfall:h.rain?.[k],
-      code:h.weather_code?.[k],
-      clouds:h.cloud_cover?.[k],
+      rainfall: h.rain?.[k],
+      code: h.weather_code?.[k],
+      clouds: h.cloud_cover?.[k],
+      ...Object.fromEntries(extra.map((name) => [name, h[name]?.[k]])),
     });
   }
   return series;
 }
 let pending = Promise.resolve();
-export function request(coords, start, last, current) {
-  const conditions = coords.length===1 && last>143;
+// "extra" adds hourly variables to each sample. "days" overrides the horizon.
+export function request(
+  coords,
+  start,
+  last,
+  current,
+  { extra = [], days = last > 143 ? 16 : 6 } = {},
+) {
+  const conditions = coords.length === 1 && last > 143;
   // Serialize batches so overlapping pans share cached samples and one cooldown.
   const job = pending.then(async () => {
     if (!current()) return;
@@ -88,7 +103,11 @@ export function request(coords, start, last, current) {
     for (const key of new Set(keys)) {
       const hit = read("data:" + key);
       const series =
-        hit && (!conditions || hit.h.weather_code) && Date.now() - hit.time < hour && decode(hit.h, start, last);
+        hit &&
+        (!conditions || hit.h.weather_code) &&
+        extra.every((name) => hit.h[name]) &&
+        Date.now() - hit.time < hour &&
+        decode(hit.h, start, last, extra);
       if (series) values.set(key, series);
       else missing.push(key);
     }
@@ -99,10 +118,16 @@ export function request(coords, start, last, current) {
       url.search = new URLSearchParams({
         latitude: missing.map((k) => k.split(",")[0]),
         longitude: missing.map((k) => k.split(",")[1]),
-        hourly:
-          "temperature_2m,wind_speed_10m,wind_direction_10m,precipitation"+(conditions?",weather_code,cloud_cover,rain":""),
+        hourly: [
+          ...new Set([
+            ...["temperature_2m", "wind_speed_10m", "wind_direction_10m"],
+            "precipitation",
+            ...(conditions ? ["weather_code", "cloud_cover", "rain"] : []),
+            ...extra,
+          ]),
+        ].join(","),
         models: "google_weathernext3_ensemble_mean",
-        forecast_days: last > 143 ? 16 : 6,
+        forecast_days: days,
         timeformat: "unixtime",
         cell_selection: "nearest",
       });
@@ -115,7 +140,7 @@ export function request(coords, start, last, current) {
       const data = [await res.json()].flat();
       missing.forEach((key, i) => {
         const h = data[i]?.hourly;
-        const series = h && decode(h, start, last);
+        const series = h && decode(h, start, last, extra);
         if (!series) throw Error("Forecast unavailable");
         values.set(key, series);
         save("data:" + key, { time: Date.now(), h });

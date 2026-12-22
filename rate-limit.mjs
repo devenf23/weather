@@ -7,13 +7,18 @@ const server = await preview({
 });
 const browser = await chromium.launch({ channel: "msedge" });
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: "en-GB" });
+  await page.addInitScript(() => localStorage.setItem("aero:model", '"wn3"'));
+  page.setDefaultTimeout(12000);
+  const home = "http://localhost:4200/#temp,48.857,2.352,5";
   const counts = [];
   let limited = false;
   await page.route("https://ensemble-api.open-meteo.com/**", async (route) => {
-    const n = new URL(route.request().url()).searchParams
+    const lats = new URL(route.request().url()).searchParams
       .get("latitude")
-      .split(",").length;
+      .split(",")
+      .map(Number);
+    const n = lats.length;
     counts.push(n);
     if (limited)
       return route.fulfill({
@@ -22,18 +27,26 @@ try {
         body: "Rate limited",
       });
     const time = Array.from(
-      { length: 144 },
+      { length: 264 },
       (_, i) => 3600 * (Math.floor(Date.now() / 3600000) + i),
     );
-    const hourly = {
+    // Temperature equals latitude, which exposes a flipped or shifted grid.
+    const hourly = (lat) => ({
       time,
-      temperature_2m: time.map(() => 14),
+      temperature_2m: time.map(() => lat),
       wind_speed_10m: time.map(() => 12),
       wind_direction_10m: time.map(() => 45),
       precipitation: time.map(() => 0),
-    };
+      weather_code: time.map(() => 0),
+      cloud_cover: time.map(() => 10),
+      rain: time.map(() => 0),
+      snowfall: time.map(() => 0),
+      pressure_msl: time.map(() => 1015),
+      relative_humidity_2m: time.map(() => 60),
+      apparent_temperature: time.map(() => lat),
+    });
     await route.fulfill({
-      json: Array.from({ length: n }, () => ({ hourly })),
+      json: lats.map((lat) => ({ hourly: hourly(lat) })),
     });
   });
   const ready = () =>
@@ -44,25 +57,40 @@ try {
           .getContext("2d")
           .getImageData(20, 20, 1, 1).data[3] > 0,
     );
-  await page.goto("http://localhost:4200/", { waitUntil: "domcontentloaded" });
+  const pan = async () => {
+    await page.mouse.move(800, 350);
+    await page.mouse.down();
+    await page.mouse.move(420, 350, { steps: 8 });
+    await page.mouse.up();
+  };
+  await page.goto(home, {
+    waitUntil: "domcontentloaded",
+  });
   await ready();
   assert.equal(counts[0], 1);
-  assert.ok(counts[1] <= 49);
+  assert.ok(counts[1] <= 70);
+  await page.mouse.click(640, 360);
+  const lat = parseFloat(page.url().split(",")[1]);
+  const shown = parseInt(await page.innerText("#value"));
+  assert.ok(Math.abs(shown - lat) <= 1, `${shown} at latitude ${lat}`);
   await page.reload({ waitUntil: "domcontentloaded" });
   await ready();
   assert.equal(counts.length, 2);
   limited = true;
-  await page.mouse.click(525, 415);
+  await pan();
   await page.waitForSelector("#status:not([hidden])");
   assert.match(await page.innerText("#status"), /Retrying/);
-  await page.waitForFunction(() =>
-    document.querySelector("#value").textContent.includes("≈"),
-  );
-  await page.click("#forecast");
-  assert.match(await page.innerText("#detail"), /Estimated/);
-  await page.reload({ waitUntil: "domcontentloaded" });
-  await ready();
   await page.mouse.click(400, 415);
+  await page.click("#open");
+  await page.waitForFunction(() =>
+    /Estimated/.test(document.querySelector("#detail").textContent),
+  );
+  await page.waitForSelector(".r-temp td");
+  // The address now holds the panned view, so return to the cached one.
+  await page.goto("about:blank");
+  await page.goto(home, { waitUntil: "domcontentloaded" });
+  await ready();
+  await pan();
   await page.waitForTimeout(1300);
   assert.equal(counts.length, 3);
   console.log(

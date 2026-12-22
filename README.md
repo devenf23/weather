@@ -2,16 +2,32 @@
 
 [Open the weather map](https://devenf23.github.io/weather/)
 
-Pan the map or tap a point to place it under the crosshair. Open the forecast for hourly temperature, wind and precipitation. The timeline covers the rest of today and four more days in the device time zone. Today's high and low cover the remaining hours only.
+A weather map with a layout modeled on Windy. Drag to pan and click for the value at a point. The orange arrow opens a 10-day forecast table and meteogram for that location. The map timeline uses the device time zone. ECMWF and GFS tables use the time zone of the location. The address bar holds the layer, position and zoom, so a link reopens the same view.
+
+Layers: wind, gusts, rain and snow, temperature, clouds, waves, pressure, humidity, CAPE and visibility. Click a unit in the legend or the table to change it.
 
 ## Development
 
-Use Node 24, run `npm ci` and `npm run dev`. Run `npm run build` to regenerate the static site in `docs/`. GitHub Pages serves that directory from main. Run `npm test` with Microsoft Edge installed to check the build against the live API.
+Use Node 24, run `npm ci` and `npm run dev`. Run `npm run build` to regenerate the static site in `docs/`. GitHub Pages serves that directory from main. Run `npm test` with Microsoft Edge installed to check the build against live data.
+
+| File          | Purpose                                                  |
+| ------------- | -------------------------------------------------------- |
+| `fields.js`   | Reads full-resolution map fields                         |
+| `samples.js`  | Interpolates sampled WeatherNext 3 forecasts             |
+| `render.js`   | Draws weather, borders, labels, isobars and particles    |
+| `forecast.js` | Point forecasts, table, meteogram and icons              |
+| `layers.js`   | Layers, color ramps and units                            |
+| `main.js`     | Interface and state                                      |
+| `weather.js`  | WeatherNext 3 client, shared with the plugin in `windy/` |
 
 ## Data
 
-The browser caches forecast samples and their coordinates for reuse for one hour. The map requests only missing grid locations after a pan. During a rate limit, the app waits before retrying. An ≈ symbol marks a crosshair estimate interpolated from nearby samples when a point forecast is unavailable. Run `node rate-limit.mjs` after building to simulate a 429 and check cache reuse.
+ECMWF IFS (9 km, or 25 km when zoomed out), ECMWF WAM and NOAA GFS maps come from [Open-Meteo's open data](https://github.com/open-meteo/open-data). The browser requests only the region in view and caches it. Point forecasts use the Open-Meteo API.
 
-[Google WeatherNext 3 via Open-Meteo](https://open-meteo.com/en/docs/google-weathernext3-api) supplies the ensemble mean. The color layer, city readings and animated wind use an interpolated viewport grid. The crosshair requests its own forecast from the nearest model grid cell. The place label describes a nearby city. This app uses the public API and is subject to its usage limits. Forecasts are informational.
+[Google WeatherNext 3](https://open-meteo.com/en/docs/google-weathernext3-api) has no map files there. The app requests about 60 point forecasts per view and interpolates between them, so its map is much smoother than the model. Samples are cached for one hour and a pan requests only missing locations. During a rate limit, the app waits before retrying and estimates point forecasts from nearby samples. Run `node rate-limit.mjs` after building to simulate a 429 and check cache reuse.
 
-City names and coordinates adapted from [GeoNames](https://www.geonames.org/) cities15000 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Boundaries from Natural Earth via world-atlas. Terrain from Esri World Hillshade, USGS and NOAA.
+The APIs are public and subject to [usage limits](https://open-meteo.com/en/terms). Forecasts are informational.
+
+## Credits
+
+Weather data by [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). City names and coordinates adapted from [GeoNames](https://www.geonames.org/) cities15000 under CC BY 4.0. Boundaries from Natural Earth via world-atlas. Terrain from Esri World Hillshade, USGS and NOAA. Map fields are decoded with `@openmeteo/file-reader`, licensed GPL-2.0-only.
