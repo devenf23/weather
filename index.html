@@ -15,12 +15,16 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
+    <div id="base" aria-hidden="true"></div>
     <div
       id="map"
       aria-label="Weather map. Drag to pan. Click for the weather at a point."
     ></div>
-    <canvas id="heat"></canvas><canvas id="lines"></canvas
-    ><canvas id="flow"></canvas><canvas id="labels"></canvas>
+    <div id="weather">
+      <canvas id="heat"></canvas><canvas id="ghost"></canvas>
+    </div>
+    <canvas id="lines"></canvas><canvas id="flow"></canvas
+    ><canvas id="labels"></canvas>
     <div id="loading" hidden></div>
 
     <div id="pin" hidden></div>
@@ -103,7 +107,26 @@
       <button id="legend" title="Change unit"></button>
       <small id="credit"
         ><a href="https://open-meteo.com/" target="_blank" rel="noreferrer"
-          >Weather data by Open-Meteo.com</a
+          >Weather by Open-Meteo.com</a
+        >
+        ·
+        <a href="https://openfreemap.org" target="_blank" rel="noreferrer"
+          >OpenFreeMap</a
+        >
+        <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer"
+          >© OpenMapTiles</a
+        >
+        <a
+          href="https://www.openstreetmap.org/copyright"
+          target="_blank"
+          rel="noreferrer"
+          >© OpenStreetMap</a
+        >
+        <a
+          href="https://mapterhorn.com/attribution"
+          target="_blank"
+          rel="noreferrer"
+          >© Mapterhorn</a
         ></small
       >
     </section>

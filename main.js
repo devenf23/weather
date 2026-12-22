@@ -485,7 +485,7 @@ function drawer(mode) {
       .join("")}`) +
     `<h2>About</h2><p>Forecasts from ECMWF IFS and WAM, NOAA GFS and Google WeatherNext 3 through <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a> (CC BY 4.0). WeatherNext 3 map colors are interpolated from about 60 sampled points per view. Forecasts are informational.</p>
     <p>Compare forecasts also uses models from DWD, Environment Canada, UK Met Office, Météo-France, JMA and NOAA (<a href="https://open-meteo.com/en/licence" target="_blank" rel="noreferrer">licences</a>).</p>
-    <p>Boundaries from Natural Earth. Cities adapted from <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> (CC BY 4.0). Relief by Esri, USGS and NOAA. Map times use your device time zone.</p>`;
+    <p>Map from <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">© OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>. Relief <a href="https://mapterhorn.com/attribution" target="_blank" rel="noreferrer">© Mapterhorn</a>. Country names from Natural Earth. Cities adapted from <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> (CC BY 4.0). Map times use your device time zone.</p>`;
   icons();
 }
 $("#menu").onclick = () => drawer($("#drawer").hidden ? "menu" : null);

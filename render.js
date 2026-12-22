@@ -1,8 +1,9 @@
-// Draws weather, cartography, labels and particles on canvases above Leaflet.
+// Draws weather, isobars, labels and particles on canvases above Leaflet.
 import L from "leaflet";
-import { mesh, feature } from "topojson-client";
+import { feature } from "topojson-client";
 import world from "world-atlas/countries-50m.json";
 import cities from "./cities.json";
+import { startBase, syncBase } from "./basemap.js";
 import { LAYERS, format, table } from "./layers.js";
 
 const $ = (s) => document.querySelector(s);
@@ -10,6 +11,7 @@ const names = ["heat", "lines", "flow", "labels"];
 const [heat, lines, flow, labels] = names.map((id) =>
   $("#" + id).getContext("2d"),
 );
+const ghost = $("#ghost").getContext("2d");
 const FONT = '-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif';
 const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
 const DEG = Math.PI / 180;
@@ -30,9 +32,10 @@ export const map = L.map("map", {
 });
 
 // ---- Smooth zoom ----
-// Every input sets a target zoom. Each frame moves part of the way there while
-// the place under the pointer stays still.
-const PER_LEVEL = 90;
+// Every input sets a target zoom. A critically damped spring moves there, so the
+// speed never jumps between wheel steps. The place under the pointer stays still.
+const PER_LEVEL = 90,
+  STIFFNESS = 13;
 const instant = matchMedia("(prefers-reduced-motion: reduce)");
 const stopMotion = map._stop;
 let zooming = null;
@@ -47,16 +50,25 @@ function zoomBy(delta, point = map.getSize().divideBy(2)) {
   if (zooming) return void Object.assign(zooming, { goal, point, anchor });
   // End any glide from an earlier drag.
   stopMotion.call(map);
-  zooming = { goal, point, anchor, last: performance.now() };
+  zooming = { goal, point, anchor, speed: 0, last: performance.now() };
   map._moveStart(true, false);
   zooming.frame = requestAnimationFrame(zoomStep);
 }
 function zoomStep(now) {
-  const { goal, point, anchor, last } = zooming,
-    left = goal - map.getZoom(),
-    dt = clamp(now - last, 4, 50),
-    done = instant.matches || Math.abs(left) < 0.004,
-    zoom = done ? goal : goal - left * Math.exp(-dt / 75);
+  const { goal, point, anchor, speed, last } = zooming,
+    off = map.getZoom() - goal,
+    dt = clamp(now - last, 4, 50) / 1000,
+    pull = speed + STIFFNESS * off,
+    decay = Math.exp(-STIFFNESS * dt),
+    done = instant.matches || (Math.abs(off) < 0.002 && Math.abs(speed) < 0.03),
+    zoom = done
+      ? goal
+      : clamp(
+          goal + (off + pull * dt) * decay,
+          map.getMinZoom(),
+          map.getMaxZoom(),
+        );
+  zooming.speed = (speed - STIFFNESS * pull * dt) * decay;
   zooming.last = now;
   const middle = map
     .project(anchor, zoom)
@@ -110,6 +122,7 @@ export function resize() {
     c.canvas.style.cssText = `left:${-pad}px;top:${-pad}px;width:${W}px;height:${H}px`;
     if (c !== heat) c.setTransform(d, 0, 0, d, 0, 0);
   }
+  ghost.canvas.style.cssText = heat.canvas.style.cssText;
 }
 const viewOrigin = () =>
   map
@@ -131,50 +144,6 @@ export function bounds() {
   };
 }
 
-// Cut lines at the antimeridian and drop the seam itself.
-function split(line) {
-  const parts = [[line[0]]];
-  for (let i = 1; i < line.length; i++) {
-    const [a] = line[i - 1],
-      [b] = line[i];
-    if (Math.abs(a - b) > 180 || (Math.abs(a) > 179.98 && Math.abs(b) > 179.98))
-      parts.push([]);
-    parts.at(-1).push(line[i]);
-  }
-  return parts.filter((p) => p.length > 1);
-}
-function outline(topology) {
-  const { countries } = topology.objects;
-  const pack = (test) =>
-    mesh(topology, countries, test)
-      .coordinates.flatMap(split)
-      .map((line) => {
-        const xy = new Float32Array(line.length * 2);
-        const box = [Infinity, Infinity, -Infinity, -Infinity];
-        line.forEach(([lon, lat], i) => {
-          const x = (xy[2 * i] = worldX(lon)),
-            y = (xy[2 * i + 1] = worldY(lat));
-          box[0] = Math.min(box[0], x);
-          box[1] = Math.min(box[1], y);
-          box[2] = Math.max(box[2], x);
-          box[3] = Math.max(box[3], y);
-        });
-        return { xy, box };
-      });
-  return { coast: pack((a, b) => a === b), border: pack((a, b) => a !== b) };
-}
-let shapes = outline(world),
-  detailed = false;
-function refine() {
-  if (detailed) return;
-  detailed = true;
-  import("world-atlas/countries-10m.json")
-    .then((m) => {
-      shapes = outline(m.default);
-      request(["lines"]);
-    })
-    .catch(() => (detailed = false));
-}
 const countries = feature(world, world.objects.countries)
   .features.map((f) => {
     const polygons =
@@ -197,7 +166,8 @@ const countries = feature(world, world.objects.countries)
       if (Math.abs(a) > best.area)
         best = { area: Math.abs(a), lon: x / (3 * a), lat: y / (3 * a) };
     }
-    return { name: f.properties.name.toUpperCase(), ...best };
+    const name = f.properties.name.toUpperCase();
+    return { name, x: worldX(best.lon), y: worldY(best.lat), ...best };
   })
   .filter((c) => c.area > 0.5)
   .sort((a, b) => b.area - a.area);
@@ -237,68 +207,12 @@ const seas = [
   ["TASMAN SEA", -38, 161, 3],
   ["CELTIC SEA", 50.3, -7.8, 6],
   ["ENGLISH CHANNEL", 50.1, -2, 7],
-];
-
-function drawLines() {
-  const { W, H, origin, z } = view,
-    k = 2 ** z;
-  lines.clearRect(0, 0, W, H);
-  if (z >= 6.5) refine();
-  const box = [
-    origin.x / k,
-    origin.y / k,
-    (origin.x + W) / k,
-    (origin.y + H) / k,
-  ];
-  const trace = (list) => {
-    const path = new Path2D();
-    for (
-      let turn = Math.floor(box[0] / 256);
-      turn <= Math.floor(box[2] / 256);
-      turn++
-    ) {
-      const shift = 256 * turn;
-      for (const { xy, box: b } of list) {
-        if (
-          b[2] + shift < box[0] ||
-          b[0] + shift > box[2] ||
-          b[3] < box[1] ||
-          b[1] > box[3]
-        )
-          continue;
-        let px = Infinity,
-          py = Infinity;
-        for (let i = 0; i < xy.length; i += 2) {
-          const x = (xy[i] + shift) * k - origin.x,
-            y = xy[i + 1] * k - origin.y;
-          if (!i) path.moveTo(x, y);
-          // Skip points closer than half a pixel to the last one.
-          else if (
-            Math.abs(x - px) + Math.abs(y - py) > 0.6 ||
-            i === xy.length - 2
-          )
-            path.lineTo(x, y);
-          else continue;
-          px = x;
-          py = y;
-        }
-      }
-    }
-    return path;
-  };
-  const coast = trace(shapes.coast),
-    border = trace(shapes.border);
-  lines.lineJoin = "round";
-  lines.strokeStyle = "#0000002b";
-  lines.lineWidth = 4.5;
-  lines.stroke(coast);
-  lines.strokeStyle = "#141c14bd";
-  lines.lineWidth = 1.5;
-  lines.stroke(coast);
-  lines.strokeStyle = "#1a241a99";
-  lines.lineWidth = 1;
-  lines.stroke(border);
-}
+].map(([name, lat, lon, from]) => ({
+  name,
+  from,
+  x: worldX(lon),
+  y: worldY(lat),
+}));
 
 // "frame" holds the loaded fields: main, extra, wind, temp and pressure.
 // "wide" is a coarser copy of main for the area around the view.
@@ -446,13 +360,13 @@ function isobars(field) {
           tags.push({ x: hits[0][0], y: hits[0][1], text: v });
       }
     }
-  labels.strokeStyle = "#ffffffb0";
-  labels.lineWidth = 1.1;
-  labels.stroke(path);
-  labels.strokeStyle = "#000000a0";
-  labels.lineWidth = 2.6;
-  labels.font = "600 10px " + FONT;
-  for (const t of tags) text(format("pressure", t.text), t.x, t.y + 3);
+  lines.strokeStyle = "#ffffffb0";
+  lines.lineWidth = 1.1;
+  lines.stroke(path);
+  lines.strokeStyle = "#000000a0";
+  lines.lineWidth = 2.6;
+  lines.font = "600 10px " + FONT;
+  for (const t of tags) text(lines, format("pressure", t.text), t.x, t.y + 3);
   // Mark a cell as a high or low when it is the extreme within its window.
   const R = 14,
     marks = [];
@@ -474,64 +388,82 @@ function isobars(field) {
       if (marks.some((m) => Math.hypot(m[0] - x, m[1] - y) < R * step))
         continue;
       marks.push([x, y]);
-      labels.font = "700 22px " + FONT;
-      text(max ? "H" : "L", x, y);
-      labels.font = "600 11px " + FONT;
-      text(format("pressure", v), x, y + 14);
+      lines.font = "700 22px " + FONT;
+      text(lines, max ? "H" : "L", x, y);
+      lines.font = "600 11px " + FONT;
+      text(lines, format("pressure", v), x, y + 14);
     }
 }
+function text(pen, s, x, y) {
+  pen.strokeText(s, x, y);
+  pen.fillText(s, x, y);
+}
+function drawLines() {
+  lines.clearRect(0, 0, view.W, view.H);
+  lines.textAlign = "center";
+  lines.lineJoin = "round";
+  lines.fillStyle = "#ffffff";
+  if (frame.pressure) isobars(frame.pressure);
+  if (frame.layer !== "rain" || !frame.extra) return;
+  const step = 16,
+    { out, w } = resample(frame.extra, step);
+  lines.fillStyle = "#ffffffd9";
+  lines.font = "11px " + FONT;
+  out.forEach((v, i) => {
+    if (v * frame.extraFactor > 0.2)
+      lines.fillText(
+        "✱",
+        ((i % w) + 0.5) * step,
+        (Math.floor(i / w) + 0.7) * step,
+      );
+  });
+}
+
+// ---- Labels ----
+// Labels keep their size and are drawn on every frame. Which ones fit is worked
+// out less often, and labels fade in and out when that changes.
+const KINDS = {
+  country: ["12px " + FONT, "#ffffffb8", "#00000048", 2, "2px"],
+  state: ["10.5px " + FONT, "#ffffffb0", "#00000048", 2, "1.2px"],
+  sea: ["italic 11px " + FONT, "#ffffffa6", "#00000038", 2, "0.5px"],
+  city: ["11px " + FONT, "#ffffff", "#000000a8", 2.6, "0px"],
+};
+const FADE = 180,
+  CHOOSE = 120;
+function setKind(kind) {
+  const [font, fill, stroke, width, spacing] = KINDS[kind];
+  labels.font = font;
+  labels.fillStyle = fill;
+  labels.strokeStyle = stroke;
+  labels.lineWidth = width;
+  labels.letterSpacing = spacing;
+}
 // Positions and widths never change, so work them out once.
-const places = cities.map((c) => ({
-  c,
+const places = cities.map((c, i) => ({
+  key: "city" + i,
+  name: c[0],
+  lat: c[1],
+  lon: c[2],
   x: worldX(c[2]),
   y: worldY(c[1]),
-  half: 0,
 }));
-function text(s, x, y) {
-  labels.strokeText(s, x, y);
-  labels.fillText(s, x, y);
-}
-function drawLabels() {
-  const { W, H, origin, z } = view,
+let stateNames = [];
+// The labels on screen by key, each with its opacity.
+const shownLabels = new Map();
+function chooseLabels(z, origin) {
+  const { W, H } = view,
     k = 2 ** z,
     size = 256 * k,
-    small = innerWidth < 730;
-  labels.clearRect(0, 0, W, H);
-  labels.textAlign = "center";
-  labels.lineJoin = "round";
-  const at = (wx, wy) => {
-    const y = wy * k - origin.y;
+    small = innerWidth < 730,
+    taken = [],
+    chosen = new Map();
+  const at = (item) => {
+    const y = item.y * k - origin.y;
     if (y < -20 || y > H + 20) return null;
-    let x = wx * k - origin.x;
+    let x = item.x * k - origin.x;
     x -= Math.round((x - W / 2) / size) * size;
     return x < -40 || x > W + 40 ? null : [x, y];
   };
-  const place = (lat, lon) => at(worldX(lon), worldY(lat));
-  if (frame.layer === "rain" && frame.extra) {
-    const step = 16,
-      { out, w } = resample(frame.extra, step);
-    labels.fillStyle = "#ffffffd9";
-    labels.font = "11px " + FONT;
-    out.forEach((v, i) => {
-      if (v * frame.extraFactor > 0.2)
-        labels.fillText(
-          "✱",
-          ((i % w) + 0.5) * step,
-          (Math.floor(i / w) + 0.7) * step,
-        );
-    });
-  }
-  const outlined = (fill, stroke, width) => {
-    labels.fillStyle = fill;
-    labels.strokeStyle = stroke;
-    labels.lineWidth = width;
-  };
-  outlined("#ffffff", "#00000080", 2.5);
-  if (frame.pressure) {
-    isobars(frame.pressure);
-    outlined("#ffffff", "#00000080", 2.5);
-  }
-  const taken = [];
   const free = (x, y, w, h) => {
     if (
       taken.some(
@@ -542,49 +474,98 @@ function drawLabels() {
     taken.push([x, y, w, h]);
     return true;
   };
-  const cityList = [];
+  const half = (item) =>
+    (item.half ||= labels.measureText(item.name).width / 2);
   const gapX = small ? 16 : 22,
-    gapY = small ? 15 : 20;
-  labels.font = "11px " + FONT;
+    gapY = small ? 15 : 20,
+    found = [];
+  setKind("city");
   // Cities are sorted by population, so larger ones claim space first.
   for (const city of places) {
-    const p = at(city.x, city.y);
-    if (!p) continue;
-    const w = (city.half ||= labels.measureText(city.c[0]).width / 2);
-    if (free(p[0], p[1] + 6, w + gapX, 13 + gapY)) cityList.push([city, p]);
-    if (cityList.length > 220) break;
+    const p = at(city);
+    if (!p || !free(p[0], p[1] + 6, half(city) + gapX, 13 + gapY)) continue;
+    found.push([city, p]);
+    if (found.length > 220) break;
   }
   taken.length = 0;
-  for (const [{ half }, p] of cityList)
-    taken.push([p[0], p[1] + 4, half + 2, 14]);
-  labels.letterSpacing = "2px";
-  if (z < 8) {
-    labels.font = "12px " + FONT;
-    outlined("#ffffff9c", "#00000038", 2);
+  for (const [city, p] of found) {
+    taken.push([p[0], p[1] + 4, city.half + 2, 14]);
+    const t = frame.temp ? sampleAt(frame.temp, city.lat, city.lon) : NaN;
+    chosen.set(city.key, {
+      kind: "city",
+      item: city,
+      note: t === t ? format("temp", t) + "°" : "",
+    });
+  }
+  const add = (kind, item) => {
+    const p = at(item);
+    if (p && free(p[0], p[1], half(item), 7))
+      chosen.set(kind + (item.key || item.name), { kind, item, note: "" });
+  };
+  setKind("country");
+  if (z < 8)
     for (const c of countries) {
       if (Math.sqrt(c.area) * k < 46) break;
-      const p = place(c.lat, c.lon);
-      if (p && free(p[0], p[1], labels.measureText(c.name).width / 2, 7))
-        text(c.name, ...p);
+      add("country", c);
+    }
+  setKind("state");
+  if (z < 9)
+    for (const s of stateNames) if (z > 3.8 + s.rank * 0.3) add("state", s);
+  setKind("sea");
+  for (const s of seas) if (z >= s.from - 0.5) add("sea", s);
+
+  for (const [key, label] of shownLabels) label.on = chosen.has(key);
+  for (const [key, next] of chosen) {
+    const old = shownLabels.get(key);
+    if (old) old.note = next.note;
+    else shownLabels.set(key, { ...next, on: true, alpha: 0 });
+  }
+}
+let chosenAt = 0,
+  labelsDrawn = 0,
+  labelFrame = 0;
+function drawLabels(fresh) {
+  cancelAnimationFrame(labelFrame);
+  labelFrame = 0;
+  const { W, H } = view,
+    now = performance.now(),
+    z = map.getZoom(),
+    origin = viewOrigin(),
+    k = 2 ** z,
+    size = 256 * k;
+  if (fresh || now - chosenAt > CHOOSE) {
+    chooseLabels(z, origin);
+    chosenAt = now;
+  }
+  // After a pause the first step must stay small, or labels would not fade.
+  const step = instant.matches ? 1 : Math.min(now - labelsDrawn, 34) / FADE;
+  labelsDrawn = now;
+  labels.clearRect(0, 0, W, H);
+  labels.textAlign = "center";
+  labels.lineJoin = "round";
+  let fading = false;
+  for (const kind in KINDS) {
+    setKind(kind);
+    for (const [key, label] of shownLabels) {
+      if (label.kind !== kind) continue;
+      label.alpha = clamp(label.alpha + (label.on ? step : -step), 0, 1);
+      if (!label.alpha) {
+        if (!label.on) shownLabels.delete(key);
+        continue;
+      }
+      if (label.alpha < 1 || !label.on) fading = true;
+      const { item, note } = label,
+        y = item.y * k - origin.y;
+      let x = item.x * k - origin.x;
+      x -= Math.round((x - W / 2) / size) * size;
+      if (x < -99 || x > W + 99 || y < -20 || y > H + 20) continue;
+      labels.globalAlpha = label.alpha;
+      text(labels, item.name, x, y);
+      if (note) text(labels, note, x, y + 13);
     }
   }
-  labels.letterSpacing = "0.5px";
-  labels.font = "italic 11px " + FONT;
-  outlined("#ffffffa6", "#00000038", 2);
-  for (const [name, lat, lon, from] of seas) {
-    if (z < from - 0.5) continue;
-    const p = place(lat, lon);
-    if (p && free(p[0], p[1], labels.measureText(name).width / 2, 7))
-      text(name, ...p);
-  }
-  labels.letterSpacing = "0px";
-  labels.font = "11px " + FONT;
-  outlined("#fff", "#000000a8", 2.6);
-  for (const [{ c }, [x, y]] of cityList) {
-    text(c[0], x, y);
-    const t = frame.temp ? sampleAt(frame.temp, c[1], c[2]) : NaN;
-    if (t === t) text(format("temp", t) + "°", x, y + 13);
-  }
+  labels.globalAlpha = 1;
+  if (fading) labelFrame = requestAnimationFrame(() => drawLabels(false));
 }
 
 let vectors = null,
@@ -684,13 +665,13 @@ function animate(now) {
 requestAnimationFrame(animate);
 
 // ---- Following the map ----
-// A move only transforms the finished canvases. A canvas is drawn again when it
-// no longer covers the window or is scaled too far, one canvas per frame.
+// The base map and the labels are drawn on every frame. For the weather a move
+// only transforms the finished canvases. A canvas is drawn again when it no
+// longer covers the window or is scaled too far, one canvas per frame.
 const painters = {
   heat: [heat, drawHeat],
   lines: [lines, drawLines],
   flow: [flow, drawVectors],
-  labels: [labels, drawLabels],
 };
 // The zoom and origin that each canvas was drawn for.
 const drawnAt = new Map(),
@@ -700,9 +681,24 @@ let moving = false,
   rest;
 function paintLayer(name) {
   const [pen, paint] = painters[name];
+  if (pen === heat) keepOldHeat();
   paint();
   drawnAt.set(pen, { z: view.z, origin: view.origin });
   place(pen, viewOrigin());
+}
+// Fade from the last picture to the new one, so that new data and changes of
+// resolution do not flash.
+function keepOldHeat() {
+  const from = drawnAt.get(heat);
+  if (!from || instant.matches) return;
+  const { canvas } = ghost;
+  canvas.width = heat.canvas.width;
+  canvas.height = heat.canvas.height;
+  ghost.drawImage(heat.canvas, 0, 0);
+  drawnAt.set(ghost, from);
+  place(ghost, viewOrigin());
+  for (const a of canvas.getAnimations()) a.cancel();
+  canvas.animate({ opacity: [1, 0] }, { duration: 220 });
 }
 function place(pen, now) {
   const { z, origin } = drawnAt.get(pen),
@@ -730,11 +726,24 @@ export function draw() {
   clearTimeout(rest);
   queue.clear();
   aim(map.getZoom(), viewOrigin());
+  syncBase(map.getCenter(), view.z);
   for (const name in painters) paintLayer(name);
+  drawLabels(true);
 }
+map.whenReady(() =>
+  startBase(map.getCenter(), map.getZoom(), (names) => {
+    stateNames = names.map((s) => ({
+      ...s,
+      name: s.name.toUpperCase(),
+      x: worldX(s.lon),
+      y: worldY(s.lat),
+    }));
+    drawLabels(true);
+  }),
+);
 export function redrawWeather() {
-  // Fields arrive one by one. Cartography only depends on the view.
-  request(["heat", "flow", "labels"]);
+  request(["heat", "flow", "lines"]);
+  drawLabels(true);
 }
 let lastOrigin = null,
   lastZoom = 0;
@@ -754,7 +763,10 @@ export function follow() {
   )
     return draw();
   moving = true;
+  syncBase(map.getCenter(), zoom);
   for (const [pen] of Object.values(painters)) place(pen, now);
+  if (drawnAt.has(ghost)) place(ghost, now);
+  drawLabels(false);
   const outward = zoom < lastZoom,
     step = lastOrigin && zoom === lastZoom ? now.subtract(lastOrigin) : null;
   lastOrigin = now;
@@ -772,10 +784,10 @@ export function follow() {
       const ahead = (d) => Math.sign(d) * Math.min(Math.abs(d) * 6, pad * 0.5);
       aim(zoom, step ? now.add([ahead(step.x), ahead(step.y)]) : now);
     }
-    request(["heat", "lines", "labels", "flow"]);
+    request(["heat", "lines", "flow"]);
   } else if (Math.abs(zoom - view.z) > 0.6) {
     aim(zoom, now);
-    request(["lines", "labels", "heat", "flow"]);
+    request(["heat", "lines", "flow"]);
   }
 }
 // Draw the final view at full resolution once the map has come to rest.
@@ -784,7 +796,8 @@ export function settleView() {
   rest = setTimeout(() => {
     moving = false;
     aim(map.getZoom(), viewOrigin());
-    request(["heat", "lines", "labels", "flow"]);
+    request(["heat", "lines", "flow"]);
+    drawLabels(true);
   }, 90);
 }
 

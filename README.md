@@ -14,7 +14,8 @@ Use Node 24, run `npm ci` and `npm run dev`. Run `npm run build` to regenerate t
 | ------------- | -------------------------------------------------------- |
 | `fields.js`   | Reads full-resolution map fields                         |
 | `samples.js`  | Interpolates sampled WeatherNext 3 forecasts             |
-| `render.js`   | Draws weather, borders, labels, isobars and particles    |
+| `basemap.js`  | Relief, water, borders, rivers and roads (MapLibre)      |
+| `render.js`   | Draws weather, labels, isobars and particles             |
 | `forecast.js` | Point forecasts, table, meteogram and icons              |
 | `layers.js`   | Layers, color ramps and units                            |
 | `main.js`     | Interface and state                                      |
@@ -30,4 +31,4 @@ The APIs are public and subject to [usage limits](https://open-meteo.com/en/term
 
 ## Credits
 
-Weather data by [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). City names and coordinates adapted from [GeoNames](https://www.geonames.org/) cities15000 under CC BY 4.0. Boundaries from Natural Earth via world-atlas. Terrain from Esri World Hillshade, USGS and NOAA. Map fields are decoded with `@openmeteo/file-reader`, licensed GPL-2.0-only.
+Weather data by [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). City names and coordinates adapted from [GeoNames](https://www.geonames.org/) cities15000 under CC BY 4.0. Base map by [OpenFreeMap](https://openfreemap.org/), [© OpenMapTiles](https://www.openmaptiles.org/), data from [OpenStreetMap](https://www.openstreetmap.org/copyright). Relief by [© Mapterhorn](https://mapterhorn.com/attribution). Country names and fallback outlines from Natural Earth via world-atlas. Map fields are decoded with `@openmeteo/file-reader`, licensed GPL-2.0-only.
