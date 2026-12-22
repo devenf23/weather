@@ -13,6 +13,8 @@ const pick = {
   [V]: (s) => -s.v / 3.6,
   precipitation: (s) => s.rain,
 };
+// WeatherNext 3 ends 15 days after its run starts. Shorter series are cut there.
+export const LONGEST = 360;
 export const SAMPLED = [...Object.keys(pick), ...extra];
 let grid;
 
@@ -66,7 +68,7 @@ function weights(f) {
     (f3 - f2) / 2,
   ];
 }
-export async function loadSamples(start, last, current) {
+export async function loadSamples(start, current) {
   const { W, H } = view,
     zoom = map.getZoom(),
     size = 256 * 2 ** zoom,
@@ -82,17 +84,17 @@ export async function loadSamples(start, last, current) {
   const coords = Array.from({ length: n * m }, (_, i) =>
     map.unproject(corner.add([(i % n) * step, Math.floor(i / n) * step]), zoom),
   );
-  const values = await request(coords, start, last, current, {
-    extra,
-    days: 11,
-  });
+  const values = await request(coords, start, LONGEST, current, { extra });
   if (values) grid = { n, m, step, corner, size, values };
   return grid;
 }
+// How many hours every sample covers.
+export const sampledHours = () =>
+  grid ? Math.min(...grid.values.map((s) => s.length)) : 0;
 export const sampledField = (name, index) =>
   grid && new SampleField(grid, name, index);
 // Estimate an hourly series between samples when a point request is refused.
-export function estimate(lat, lon, last) {
+export function estimate(lat, lon) {
   if (!grid) return null;
   const out = new Float32Array(1);
   const at = (name, i) => {
@@ -100,7 +102,7 @@ export function estimate(lat, lon, last) {
     return out[0];
   };
   const list = [];
-  for (let i = 0; i <= last; i++) {
+  for (let i = 0; i <= LONGEST; i++) {
     const t = at(T, i);
     if (t !== t) break;
     const u = at(U, i),

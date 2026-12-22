@@ -1,0 +1,49 @@
+// The comparison panel: one table per model on a shared time axis and scale.
+import { COL, columns, table } from "./forecast.js";
+import { store } from "./layers.js";
+
+const pinned = store.get("pinnedModels", []),
+  hidden = store.get("hiddenModels", []);
+const toggle = (list, id) => {
+  const i = list.indexOf(id);
+  if (i < 0) list.push(id);
+  else list.splice(i, 1);
+};
+export function pinModel(id) {
+  toggle(pinned, id);
+  store.set("pinnedModels", pinned);
+}
+export function hideModel(id) {
+  toggle(hidden, id);
+  store.set("hiddenModels", hidden);
+}
+
+const icon = (name) => `<i data-lucide="${name}"></i>`;
+const rank = (m) => pinned.indexOf(m.id) + 1 || 99;
+export function board(models, step, mode, now) {
+  const shown = models
+    .filter((m) => !hidden.includes(m.id))
+    .sort((a, b) => rank(a) - rank(b))
+    .map((m) => ({ ...m, cols: columns(m, step) }));
+  const every = shown.flatMap((m) => m.cols),
+    first = Math.min(...every.map((c) => c.time)),
+    x = (time) => ((time - first) / (step * 3600000)) * COL;
+  const cursor = every.length ? x(now) + COL / 2 : 0;
+  const html = shown
+    .map((m) => {
+      const pin = pinned.includes(m.id);
+      const sheet = m.cols.length ? table(m, step, mode, every) : null;
+      const left = sheet ? x(m.cols[0].time) : 0;
+      return `<section class="model" data-model="${m.id}"><h2>${m.name}<small>${m.note}${m.estimated ? " · estimated from nearby samples" : ""}</small><button data-hide="${m.id}" aria-label="Hide ${m.name}">${icon("eye-off")}<span>Hide this model</span></button><button data-pin="${m.id}" aria-label="${pin ? "Unpin" : "Pin"} ${m.name}" aria-pressed="${pin}">${icon("pin")}<span>${pin ? "Unpin" : "Pin to top"}</span></button></h2>${
+        sheet
+          ? `<div class="strip-row"><div class="rows">${sheet.legend}</div><div class="shift" style="padding-left:${left}px">${sheet.html}<i class="cursor" style="left:${cursor}px"></i></div></div>`
+          : `<p>Forecast unavailable. The request limit may be reached.</p>`
+      }</section>`;
+    })
+    .join("");
+  const off = models.filter((m) => hidden.includes(m.id));
+  const more = off.length
+    ? `<div class="hidden-models"><span>Hidden models:</span>${off.map((m) => `<button data-hide="${m.id}" aria-label="Show ${m.name}">${icon("eye")}${m.name}</button>`).join("")}</div>`
+    : "";
+  return { html: `<div class="stack">${html}</div>` + more, cursor };
+}

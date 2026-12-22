@@ -43,14 +43,20 @@ async function check(width, height) {
   await settled();
   assert.equal(await page.inputValue(".search input"), "Paris");
   await page.waitForSelector("#widget li:nth-child(4)");
-  const filled = await page.evaluate(() => {
-    const c = document.querySelector("#heat"),
-      d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
-    let n = 0;
-    for (let i = 3; i < d.length; i += 4) n += d[i] > 0;
-    return n / (d.length / 4);
-  });
-  assert.ok(filled > 0.999, "Weather covers the view: " + filled);
+  const covered = async () => {
+    const filled = await page.evaluate(() => {
+      const heat = document.querySelector("#heat"),
+        c = new OffscreenCanvas(heat.width, heat.height),
+        pen = c.getContext("2d", { willReadFrequently: true });
+      pen.drawImage(heat, 0, 0);
+      const d = pen.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 3; i < d.length; i += 4) n += d[i] > 0;
+      return n / (d.length / 4);
+    });
+    assert.ok(filled > 0.999, "Weather covers the view: " + filled);
+  };
+  await covered();
 
   await press(width * 0.4, height * 0.6);
   assert.match(await page.innerText("#value"), /^\s*\d+ kt$/);
@@ -59,6 +65,39 @@ async function check(width, height) {
   await page.click("#legend");
   assert.match(await page.innerText("#value"), /°F$/);
   await page.click("#legend");
+
+  // Every model must run to its own last hour. Runs appear up to 9 hours late.
+  const model = async (id) => {
+    if (mobile) await page.click("#menu");
+    await page.click(`${mobile ? "#drawer" : "#models"} [data-model=${id}]`);
+    if (mobile) await page.click("[data-close]");
+    await settled();
+  };
+  const time = (i) =>
+    page.evaluate((i) => {
+      const range = document.querySelector("#track input");
+      range.value = i;
+      range.dispatchEvent(new Event("input"));
+      return +range.max;
+    }, i);
+  const lengths = {};
+  for (const [id, days] of [
+    ["gfs", 16],
+    ["ecmwf", 15],
+  ]) {
+    await model(id);
+    const end = (lengths[id] = await time(9999));
+    assert.ok(
+      end >= days * 24 - 21 && end <= days * 24,
+      id + " ends at " + end,
+    );
+    await settled();
+    assert.equal(+(await page.inputValue("#track input")), end);
+    assert.match(await page.innerText("#value"), /^-?\d+ °C$/);
+    await covered();
+  }
+  await time(0);
+  await settled();
 
   // The point forecast and the map must agree on temperature.
   const onMap = parseInt(await page.innerText("#value"));
@@ -78,6 +117,52 @@ async function check(width, height) {
   await page.click(".r-temp td:nth-child(9)");
   assert.notEqual(await page.inputValue("#track input"), "0");
   await settled();
+
+  // Models share one time axis, so equal hours line up.
+  await page.click("[data-compare]");
+  await page.waitForSelector("#board .model .r-temp");
+  const models = () =>
+    page.$$eval("#board .model", (list) => list.map((m) => m.dataset.model));
+  const listed = await models();
+  assert.deepEqual(listed.slice(0, 3), ["ecmwf", "gfs", "wn3"]);
+  assert.ok(listed.length >= 10, "Models: " + listed);
+  const aligned = () =>
+    page.$$eval("#board .shift", (rows) =>
+      rows.map((r) => {
+        const table = r.querySelector("table"),
+          hours = [...r.querySelectorAll(".r-hour td")],
+          line = r.querySelector(".cursor").getBoundingClientRect().left;
+        const c = hours.find((h) => h.getBoundingClientRect().right > line);
+        return c && table ? c.textContent : null;
+      }),
+    );
+  const hours = new Set((await aligned()).filter(Boolean));
+  assert.equal(hours.size, 1, "Hours at the cursor: " + [...hours]);
+  // Names stay in view at the far end, also for models that stop early.
+  const names = await page.$eval("#board", (pane) => {
+    pane.scrollLeft = pane.scrollWidth;
+    const left = [...pane.querySelectorAll("h2, .rows")].map(
+      (h) => h.getBoundingClientRect().left,
+    );
+    const moved = pane.scrollLeft;
+    pane.scrollLeft = 0;
+    return { left, moved };
+  });
+  assert.ok(names.moved > 1000);
+  assert.ok(names.left.every((x) => Math.abs(x) < 1));
+  await page.click("#board [data-pin=icon]");
+  assert.equal((await models())[0], "icon");
+  await page.click("#board [data-hide=gfs]");
+  assert.equal((await models()).includes("gfs"), false);
+  await page.click("#board .hidden-models [data-hide=gfs]");
+  assert.equal((await models()).length, listed.length);
+  await page.click("#board [data-pin=icon]");
+  await page.click("#board [data-step]");
+  await page.click("#board [data-view=meteogram]");
+  await page.waitForSelector("#board .r-graph svg");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.isVisible("#compare"), false);
+  assert.equal(await page.isVisible("#detail"), true);
   await page.keyboard.press("Escape");
   assert.equal(await page.isVisible("#detail"), false);
 
@@ -112,7 +197,12 @@ async function check(width, height) {
   await page.keyboard.press("Escape");
   for (const id of ["rain", "clouds", "waves"]) await layer(id);
   assert.deepEqual(errors, []);
-  console.log(width, height, "passed", { onMap, inTable });
+  console.log(width, height, "passed", {
+    onMap,
+    inTable,
+    lengths,
+    models: listed.length,
+  });
   await context.close();
 }
 const column = (page) =>

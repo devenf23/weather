@@ -86,6 +86,11 @@ export function catalog(source) {
   job.catch(() => catalogs.delete(source));
   return job;
 }
+// The last time that every listed source can show.
+export async function lastTime(sources) {
+  const lists = await Promise.all(sources.map(catalog));
+  return Math.min(...lists.map(({ list }) => list.at(-1).time));
+}
 export async function stepAt(source, time) {
   const { list } = await catalog(source);
   let best = list[0];

@@ -130,11 +130,17 @@
       <div class="note" role="status"></div>
       <output id="moment"></output>
       <div class="sheet-wrap">
-        <div id="rows"></div>
+        <div id="rows" class="rows"></div>
         <div id="scroll" tabindex="0" aria-label="Forecast table"></div>
       </div>
       <div id="tabs"></div>
     </section>
+    <dialog id="compare" aria-label="Compare forecasts">
+      <button id="close-compare" aria-label="Close comparison">
+        <i data-lucide="x"></i>
+      </button>
+      <div id="board" tabindex="0"></div>
+    </dialog>
     <button id="status" hidden></button>
     <script type="module" src="./main.js"></script>
   </body>

@@ -25,15 +25,17 @@ import {
   unit,
   unitOptions,
 } from "./layers.js";
-import { SAMPLED, loadSamples, sampledField } from "./samples.js";
+import { SAMPLED, loadSamples, sampledField, sampledHours } from "./samples.js";
 import {
   COL,
+  compareForecasts,
   hourText,
   pointForecast,
   table,
   widget,
   windArrow,
 } from "./forecast.js";
+import { board, hideModel, pinModel } from "./compare.js";
 import { cooldown } from "./weather.js";
 import {
   createIcons,
@@ -44,6 +46,7 @@ import {
   CloudSun,
   Droplets,
   Eye,
+  EyeOff,
   Gauge,
   House,
   Info,
@@ -52,8 +55,10 @@ import {
   Menu,
   Minus,
   Pause,
+  Pin,
   Play,
   Plus,
+  Rows3,
   Search,
   Thermometer,
   Tornado,
@@ -74,6 +79,7 @@ const icons = () =>
       CloudSun,
       Droplets,
       Eye,
+      EyeOff,
       Gauge,
       House,
       Info,
@@ -82,8 +88,10 @@ const icons = () =>
       Menu,
       Minus,
       Pause,
+      Pin,
       Play,
       Plus,
+      Rows3,
       Search,
       Thermometer,
       Tornado,
@@ -98,18 +106,21 @@ const small = () => innerWidth < 730;
 const H = 3600000,
   start = Math.floor(Date.now() / H) * H,
   date = (i) => new Date(start + i * H);
-const days = [];
-for (let i = 0; days.length < 11; i++) {
-  if (!i || date(i).getDate() !== date(i - 1).getDate()) days.push([]);
-  days.at(-1).push(i);
-}
-days.pop();
-const last = days.at(-1).at(-1);
-
+// "hours" is a first guess at the range, until the newest run is known.
 const MODELS = {
-  ecmwf: { name: "ECMWF", note: "9km" },
-  gfs: { name: "GFS", note: "13km" },
-  wn3: { name: "WeatherNext 3", note: "AI" },
+  ecmwf: {
+    name: "ECMWF",
+    note: "9km",
+    hours: 348,
+    sources: ["ecmwf_ifs", "ecmwf_ifs025", "ecmwf_wam025"],
+  },
+  gfs: {
+    name: "GFS",
+    note: "13km",
+    hours: 376,
+    sources: ["ncep_gfs013", "ncep_gfs025"],
+  },
+  wn3: { name: "WeatherNext 3", note: "AI", hours: 340 },
 };
 // Which file set holds a variable. Null means the model does not offer it.
 function sourceOf(model, name) {
@@ -139,6 +150,24 @@ const offers = (model) =>
   LAYERS[state.layer].vars.every((v) => sourceOf(model, v)) &&
   (state.layer !== "waves" || model === "ecmwf");
 const active = () => (offers(state.model) ? state.model : "ecmwf");
+
+// ---- Forecast range ----
+let last = 0,
+  days = [];
+// Each model ends at its own time, so the timeline follows the active model.
+function setRange(hours) {
+  MODELS[active()].hours = hours;
+  if (hours === last) return;
+  last = hours;
+  days = [];
+  for (let i = 0; i <= last; i++) {
+    if (!i || date(i).getDate() !== date(i - 1).getDate()) days.push([]);
+    days.at(-1).push(i);
+  }
+  state.index = Math.min(state.index, last);
+  range.max = last;
+  showTimeline();
+}
 
 // ---- Loading map fields ----
 let revision = 0,
@@ -179,11 +208,11 @@ function report(err) {
 async function refresh() {
   const token = ++revision,
     current = () => token === revision,
-    { layer, index } = state,
+    { layer } = state,
     model = active(),
     def = LAYERS[layer],
-    time = start + index * H,
     area = bounds();
+  setRange(MODELS[model].hours);
   status("");
   $("#loading").hidden = false;
   if (frame.layer !== layer) frame = { ...frame, extra: null };
@@ -195,9 +224,10 @@ async function refresh() {
   };
   try {
     if (model === "wn3") {
-      await loadSamples(start, last, current);
+      await loadSamples(start, current);
       if (!current()) return;
-      const get = (name) => sampledField(name, index);
+      setRange(sampledHours() - 1);
+      const get = (name) => sampledField(name, state.index);
       apply({
         layer,
         main: def.vars.map(get),
@@ -211,6 +241,10 @@ async function refresh() {
       return;
     }
     const fields = await import("./fields.js");
+    const end = await fields.lastTime(MODELS[model].sources);
+    if (!current()) return;
+    setRange(Math.floor((end - start) / H));
+    const time = start + state.index * H;
     const load = (name, light) => {
       let source = sourceOf(model, name);
       // Labels, particles and isobars do not need the 9 km grid.
@@ -345,6 +379,7 @@ function unitsChanged() {
   showPicker();
   showHome();
   if (detail?.data) showDetail(true);
+  if ($("#compare").open) showCompare(true);
 }
 $("#overlays").onclick = (e) => {
   const b = e.target.closest("button");
@@ -414,6 +449,7 @@ function drawer(mode) {
       )
       .join("")}`) +
     `<h2>About</h2><p>Forecasts from ECMWF IFS and WAM, NOAA GFS and Google WeatherNext 3 through <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a> (CC BY 4.0). WeatherNext 3 map colors are interpolated from about 60 sampled points per view. Forecasts are informational.</p>
+    <p>Compare forecasts also uses models from DWD, Environment Canada, UK Met Office, Météo-France, JMA and NOAA (<a href="https://open-meteo.com/en/licence" target="_blank" rel="noreferrer">licences</a>).</p>
     <p>Boundaries from Natural Earth. Cities adapted from <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> (CC BY 4.0). Relief by Esri, USGS and NOAA. Map times use your device time zone.</p>`;
   icons();
 }
@@ -438,7 +474,6 @@ $("#drawer").onclick = (e) => {
 // ---- Timeline ----
 const range = $("#track input"),
   scroller = $("#scroller");
-range.max = last;
 const DAY = 150;
 function showTimeline() {
   const mobile = small();
@@ -446,8 +481,8 @@ function showTimeline() {
   $("#days").innerHTML = days
     .map((g, i) => {
       const d = date(g[0]),
-        long = mobile || i < 2;
-      return `<button data-day="${i}" style="flex:${g.length} 1 0">${g.length > 6 || mobile ? `${d.toLocaleDateString("en", { weekday: long && g.length > 12 ? (mobile ? "long" : "short") : "short" })} <span>${d.getDate()}</span>` : ""}</button>`;
+        weekday = mobile && g.length > 12 ? "long" : "short";
+      return `<button data-day="${i}" style="flex:${g.length} 1 0">${g.length > 6 || (mobile && g.length > 2) ? `<span>${d.toLocaleDateString("en", { weekday })}</span> ${d.getDate()}` : ""}</button>`;
     })
     .join("");
   showTime();
@@ -624,7 +659,7 @@ async function openDetail(lat, lon, title) {
   showPicker();
   address();
   try {
-    const data = await pointForecast(state.model, lat, lon, start, last);
+    const data = await pointForecast(state.model, lat, lon, start);
     if (detail !== spot) return;
     spot.data = data;
   } catch (err) {
@@ -648,6 +683,7 @@ function showDetail(keep) {
     `<button data-step role="switch" aria-checked="${step === 1}">1h forecast</button>
     <button data-tab="basic" aria-pressed="${tab === "basic"}">${icon("cloud-sun")}Basic</button>
     <button data-tab="meteogram" aria-pressed="${tab === "meteogram"}">${icon("chart-spline")}Meteogram</button>
+    <button data-compare>${icon("rows-3")}Compare<span> forecasts</span></button>
     <label>Source: <select aria-label="Forecast source">${Object.entries(MODELS)
       .map(
         ([id, m]) =>
@@ -666,6 +702,10 @@ function showDetail(keep) {
   sheet = data ? table(data, step, tab) : null;
   $("#rows").innerHTML = sheet?.legend || "";
   pane.innerHTML = sheet?.html || "";
+  pane.firstElementChild?.insertAdjacentHTML(
+    "beforeend",
+    '<i id="cursor" class="cursor"></i>',
+  );
   pane.scrollLeft = left;
   icons();
   cursor(!keep);
@@ -706,6 +746,7 @@ $("#close").onclick = closeDetail;
 $("#tabs").onclick = (e) => {
   const b = e.target.closest("button");
   if (!b) return;
+  if ("compare" in b.dataset) return openCompare();
   if (b.dataset.tab) tab = b.dataset.tab;
   else {
     step = step === 1 ? 3 : 1;
@@ -720,18 +761,20 @@ $("#rows").onclick = (e) => {
 };
 $("#scroll").onclick = (e) => {
   if (!sheet || dragged) return;
-  const x = e.clientX - $(".sheet").getBoundingClientRect().left,
+  const x = e.clientX - $("#scroll .sheet").getBoundingClientRect().left,
     c = sheet.cols[Math.floor(x / COL)];
   if (!c) return;
   stop();
   seek((c.time - start) / H);
 };
 let dragged = false;
-$("#scroll").onpointerdown = (e) => {
+$("#scroll").onpointerdown = $("#board").onpointerdown = (e) => {
   dragged = false;
-  if (e.pointerType !== "mouse") return;
-  const pane = $("#scroll"),
+  if (e.pointerType !== "mouse" || e.target.closest("button")) return;
+  const pane = e.currentTarget,
     from = pane.scrollLeft;
+  // Leave the scrollbars alone.
+  if (e.offsetX > pane.clientWidth && e.target === pane) return;
   const move = (ev) => {
     if (Math.abs(ev.clientX - e.clientX) > 4) dragged = true;
     if (dragged) pane.scrollLeft = from + e.clientX - ev.clientX;
@@ -744,6 +787,66 @@ $("#scroll").onpointerdown = (e) => {
   );
 };
 
+// ---- Model comparison ----
+let compared = null,
+  compareView = "compare";
+async function openCompare() {
+  const spot = (compared = {
+    lat: detail.lat,
+    lon: detail.lon,
+    title: detail.title,
+  });
+  if (!$("#compare").open) $("#compare").showModal();
+  showCompare();
+  try {
+    const models = await compareForecasts(spot.lat, spot.lon, start);
+    if (compared !== spot) return;
+    spot.models = models;
+  } catch (err) {
+    if (compared !== spot) return;
+    spot.error = err.message;
+  }
+  if ($("#compare").open) showCompare();
+}
+function showCompare(keep) {
+  const pane = $("#board"),
+    { scrollLeft, scrollTop } = pane,
+    { models, error } = compared;
+  const view = (id, name, glyph) =>
+    `<button data-view="${id}" aria-pressed="${compareView === id}">${icon(glyph)}${name}</button>`;
+  const result =
+    models && board(models, step, compareView, start + state.index * H);
+  pane.innerHTML =
+    `<header><h1></h1><p>Compare forecasts</p><div class="switches"><div class="pill">${view("compare", "Basic", "cloud-sun")}${view("meteogram", "Meteogram", "chart-spline")}</div><button data-step role="switch" aria-checked="${step === 1}">1h forecast</button></div></header>` +
+    (result
+      ? result.html
+      : error
+        ? '<p class="message" role="alert"><span></span> <button data-retry>Retry</button></p>'
+        : '<p class="message" role="status">Loading forecasts…</p>');
+  $("#board h1").textContent = compared.title;
+  if (error) $("#board .message span").textContent = error;
+  icons();
+  if (keep) pane.scrollTo(scrollLeft, scrollTop);
+  else if (result) pane.scrollTo(Math.max(0, result.cursor - 60), 0);
+}
+$("#board").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const { hide, pin, view, unit: group } = b.dataset;
+  if (group) return cycleUnit(group);
+  if ("retry" in b.dataset) return openCompare();
+  if (view) compareView = view;
+  else if (hide) hideModel(hide);
+  else if (pin) pinModel(pin);
+  else {
+    step = step === 1 ? 3 : 1;
+    store.set("step", step);
+    showDetail();
+  }
+  showCompare(!("step" in b.dataset));
+};
+$("#close-compare").onclick = () => $("#compare").close();
+
 // ---- Search and home location ----
 const input = $(".search input"),
   results = $("#results");
@@ -751,13 +854,7 @@ let home, homeData;
 async function loadHome() {
   const spot = home;
   try {
-    const data = await pointForecast(
-      state.model,
-      spot.lat,
-      spot.lon,
-      start,
-      last,
-    );
+    const data = await pointForecast(state.model, spot.lat, spot.lon, start);
     if (home === spot) homeData = data;
   } catch {
     if (home === spot) homeData = null;
@@ -877,6 +974,8 @@ $("#full").onclick = () =>
     : document.documentElement.requestFullscreen?.();
 $("#status").onclick = () => refresh();
 document.onkeydown = (e) => {
+  // The dialog handles its own Escape key.
+  if ($("#compare").open) return;
   const typing = document.activeElement === input;
   if (e.key === "/" && !typing) {
     e.preventDefault();
@@ -899,7 +998,7 @@ resize();
 setFrame(frame);
 setParticles(state.particles);
 showLayers();
-showTimeline();
+setRange(MODELS[active()].hours);
 icons();
 draw();
 const middle = map.getCenter();

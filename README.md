@@ -2,7 +2,7 @@
 
 [Open the weather map](https://devenf23.github.io/weather/)
 
-A weather map with a layout modeled on Windy. Drag to pan and click for the value at a point. The orange arrow opens a 10-day forecast table and meteogram for that location. The map timeline uses the device time zone. ECMWF and GFS tables use the time zone of the location. The address bar holds the layer, position and zoom, so a link reopens the same view.
+A weather map with a layout modeled on Windy. Drag to pan and click for the value at a point. The orange arrow opens the full forecast table and meteogram for that location. ECMWF and WeatherNext 3 run for 15 days and GFS for 16, counted from the start of the model run. Compare forecasts shows up to 18 models for the location on one time axis. Regional models appear only inside their area. The map timeline uses the device time zone. ECMWF and GFS tables use the time zone of the location. The address bar holds the layer, position and zoom, so a link reopens the same view.
 
 Layers: wind, gusts, rain and snow, temperature, clouds, waves, pressure, humidity, CAPE and visibility. Click a unit in the legend or the table to change it.
 

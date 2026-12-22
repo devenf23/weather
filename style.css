@@ -694,6 +694,7 @@ canvas {
   background: #fff;
 }
 #days {
+  container-type: inline-size;
   display: flex;
   height: 26px;
   background: var(--gray);
@@ -706,6 +707,17 @@ canvas {
   white-space: nowrap;
   font-size: 12px;
   border-right: 1px solid #6e6e6e;
+}
+/* Sixteen days are tight on small windows. Keep the date and drop the weekday. */
+@container (max-width: 700px) {
+  #days button {
+    font-size: 10.5px;
+  }
+}
+@container (max-width: 520px) {
+  #days span {
+    display: none;
+  }
 }
 #days button:hover {
   background: #5d5d5d;
@@ -789,24 +801,24 @@ canvas {
   width: 26px;
   height: 26px;
 }
-#rows {
+.rows {
   width: 125px;
   flex-shrink: 0;
   background: #ececec;
   color: #999;
   font-size: 10px;
 }
-#rows div {
+.rows div {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding-right: 9px;
 }
-#rows span {
+.rows span {
   text-align: right;
 }
-#rows button {
+.rows button {
   color: #000;
   font-size: 11px;
   width: 27px;
@@ -944,7 +956,7 @@ canvas {
 .r-graph td {
   height: 150px;
 }
-#rows .r-graph {
+.rows .r-graph {
   align-items: flex-start;
   height: 150px;
   font-size: 9px;
@@ -967,7 +979,7 @@ canvas {
   font-size: 9px;
   fill: #2f7f43;
 }
-#cursor {
+.cursor {
   position: absolute;
   top: 0;
   bottom: 0;
@@ -1050,6 +1062,206 @@ canvas {
   border-radius: 18px;
   box-shadow: 0 0 6px #0008;
   max-width: 92vw;
+}
+
+/* Model comparison */
+#compare {
+  width: 100vw;
+  max-width: none;
+  height: calc(100dvh - 10px);
+  max-height: none;
+  margin: 10px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 10px 10px 0 0;
+  overflow: hidden;
+  background: #3c3c3c;
+  color: #fff;
+}
+#compare::backdrop {
+  background: #0008;
+}
+#compare[open] {
+  animation: rise 0.22s ease-out;
+}
+@keyframes rise {
+  from {
+    transform: translateY(60px);
+    opacity: 0;
+  }
+}
+#close-compare {
+  position: absolute;
+  z-index: 3;
+  right: 18px;
+  top: 10px;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--red);
+  display: grid;
+  place-items: center;
+}
+#close-compare svg {
+  width: 24px;
+  height: 24px;
+}
+#board {
+  height: 100%;
+  overflow: auto;
+  outline: 0;
+  container-type: inline-size;
+  user-select: none;
+}
+/* These stay in view while the tables scroll sideways. */
+#board header,
+#board h2,
+#board .message,
+#board section > p,
+.hidden-models {
+  position: sticky;
+  left: 0;
+  width: 100cqw;
+}
+#board header {
+  text-align: center;
+  padding: 44px 0 0;
+}
+#board h1 {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 400;
+}
+#board header p {
+  margin: 4px 0 24px;
+  font-size: 19px;
+  color: #bbb;
+}
+.switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  padding: 0 15px;
+}
+.pill {
+  display: flex;
+  background: #4d4d4d;
+  border-radius: 14px;
+}
+.pill button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 13px;
+  border-radius: 14px;
+}
+.pill [aria-pressed="true"] {
+  background: var(--red);
+}
+/* Every model is as wide as the longest one, so short ones keep their labels. */
+.stack {
+  width: max-content;
+  min-width: 100%;
+}
+#board h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin: 0;
+  padding: 22px 10px 7px;
+  font-size: 14px;
+  font-weight: 500;
+}
+#board h2 small {
+  font-size: 10.5px;
+  font-weight: 400;
+  color: #ddd;
+}
+#board h2 button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 10px;
+  font-size: 11px;
+  color: var(--cream);
+}
+#board h2 button svg {
+  width: 12px;
+  height: 12px;
+}
+#board h2 [aria-pressed="true"] {
+  color: #ffc15a;
+}
+#board section > p,
+#board .message {
+  margin: 0;
+  padding: 14px 10px;
+  color: #ccc;
+}
+#board .message {
+  padding: 50px 10px;
+  text-align: center;
+}
+#board .message button {
+  text-decoration: underline;
+}
+.strip-row {
+  display: flex;
+}
+.strip-row .rows {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+.shift {
+  position: relative;
+  /* A long name on a short last day would widen the scroll area. */
+  overflow: clip;
+  background: #dcdcdc;
+  color: #000;
+  cursor: grab;
+}
+#compare .sheet {
+  height: auto;
+  background: #f8f8f8;
+}
+#compare .r-wind td {
+  font-size: 12px;
+}
+#compare .r-wind td svg {
+  width: 10px;
+  height: 10px;
+  margin-right: 2px;
+  vertical-align: -1px;
+  fill: #333;
+}
+.hidden-models {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 26px 10px;
+  font-size: 12px;
+  color: #ccc;
+}
+.hidden-models button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 14px;
+  background: #4d4d4d;
+  color: #fff;
+}
+.stack {
+  padding-bottom: 30px;
+}
+@media (prefers-reduced-motion: reduce) {
+  #compare[open] {
+    animation: none;
+  }
 }
 
 /* Short windows drop the least used controls first. */
@@ -1212,15 +1424,15 @@ canvas {
     background: #9a8b1f;
     pointer-events: none;
   }
-  #rows {
+  .rows {
     width: 74px;
   }
-  #rows div {
+  .rows div {
     gap: 3px;
     padding-right: 3px;
     font-size: 9px;
   }
-  #rows button {
+  .rows button {
     width: 24px;
     font-size: 10px;
   }
@@ -1234,5 +1446,27 @@ canvas {
   #tabs label,
   #tabs button {
     font-size: 13px;
+  }
+  #tabs [data-compare] span,
+  #board h2 button span {
+    display: none;
+  }
+  #board h2 button {
+    padding: 4px 8px;
+    margin-left: 4px;
+  }
+  #board h2 button svg {
+    width: 16px;
+    height: 16px;
+  }
+  #board h1 {
+    font-size: 25px;
+  }
+  #board header {
+    padding-top: 26px;
+  }
+  #board header p {
+    font-size: 16px;
+    margin-bottom: 16px;
   }
 }

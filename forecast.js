@@ -1,40 +1,96 @@
 // Point forecasts: requests, the hourly table, the meteogram and weather icons.
 import { request } from "./weather.js";
-import { estimate } from "./samples.js";
+import { LONGEST, estimate } from "./samples.js";
 import { P, css, format, unit } from "./layers.js";
 import L from "leaflet";
 
 const H = 3600000,
   DEG = Math.PI / 180;
 const API = "https://api.open-meteo.com/v1/forecast";
-const hourly =
-  "temperature_2m,apparent_temperature,precipitation,snowfall,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_gusts_10m,wind_direction_10m";
+const hourly = {
+  t: "temperature_2m",
+  feels: "apparent_temperature",
+  rain: "precipitation",
+  snow: "snowfall",
+  code: "weather_code",
+  cloud: "cloud_cover",
+  pressure: "pressure_msl",
+  wind: "wind_speed_10m",
+  gust: "wind_gusts_10m",
+  dir: "wind_direction_10m",
+};
+// Models in the comparison, in Windy's order: global first, then regional.
+// Regional models return nothing outside their area and are left out there.
+export const COMPARED = {
+  ecmwf: ["ECMWF", "9km", "ecmwf_ifs"],
+  gfs: ["GFS", "13km", "gfs_global"],
+  wn3: ["WeatherNext 3", "AI"],
+  aifs: ["ECMWF AIFS", "AI 25km", "ecmwf_aifs025_single"],
+  aigfs: ["AIGFS", "AI 25km", "ncep_aigfs025"],
+  icon: ["ICON", "11km", "icon_global"],
+  gem: ["GEM", "15km", "gem_global"],
+  ukmo: ["UKMO", "10km", "ukmo_global_deterministic_10km"],
+  arpege: ["ARPEGE", "25km", "meteofrance_arpege_world"],
+  jma: ["JMA", "55km", "jma_gsm"],
+  iconeu: ["ICON-EU", "7km", "icon_eu"],
+  icond2: ["ICON-D2", "2km", "icon_d2"],
+  arome: ["AROME-HD", "1.5km", "meteofrance_arome_france_hd"],
+  ukv: ["UKV", "2km", "ukmo_uk_deterministic_2km"],
+  hrrr: ["HRRR", "3km", "ncep_hrrr_conus"],
+  nbm: ["NBM", "3km", "ncep_nbm_conus"],
+  hrdps: ["HRDPS", "2.5km", "gem_hrdps_continental"],
+  msm: ["JMA MSM", "5km", "jma_msm"],
+};
 const cache = new Map();
-export async function pointForecast(model, lat, lon, start, last) {
+function remember(key, result) {
+  cache.set(key, result);
+  if (cache.size > 40) cache.delete(cache.keys().next().value);
+  return result;
+}
+export async function pointForecast(model, lat, lon, start) {
   const key = [model, lat.toFixed(3), lon.toFixed(3), start].join();
   const hit = cache.get(key);
   if (hit) return hit;
-  const result =
-    model === "wn3"
-      ? await weatherNext(lat, lon, start, last)
-      : await global(model, lat, lon, start);
-  if (!result.estimated) {
-    cache.set(key, result);
-    if (cache.size > 40) cache.delete(cache.keys().next().value);
+  if (model === "wn3") {
+    const result = await weatherNext(lat, lon, start);
+    return result.estimated ? result : remember(key, result);
   }
-  return result;
+  const name = COMPARED[model][2],
+    { offset, series } = await download([name], lat, lon, start);
+  if (!series[name].length) throw Error("Forecast unavailable");
+  return remember(key, { hours: series[name], offset, lat, lon });
 }
-async function global(model, lat, lon, start) {
+// Forecasts from every model for one point. One request returns them all.
+// WeatherNext 3 comes from another service, so its failure does not stop the rest.
+export async function compareForecasts(lat, lon, start) {
+  const key = ["all", lat.toFixed(3), lon.toFixed(3), start].join();
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const names = Object.values(COMPARED).flatMap((m) => m[2] || []);
+  const [all, wn3] = await Promise.all([
+    download(names, lat, lon, start),
+    pointForecast("wn3", lat, lon, start).catch(() => null),
+  ]);
+  const models = Object.entries(COMPARED).flatMap(([id, [name, note, api]]) => {
+    const hours = api ? all.series[api] : wn3?.hours || [];
+    if (api && !hours.length) return [];
+    const estimated = !api && !!wn3?.estimated;
+    return { id, name, note, hours, estimated, offset: all.offset, lat, lon };
+  });
+  const complete = wn3 && !wn3.estimated;
+  return complete ? remember(key, models) : models;
+}
+async function download(models, lat, lon, start) {
   const url = new URL(API);
   url.search = new URLSearchParams({
     latitude: lat.toFixed(4),
     longitude: lon.toFixed(4),
-    hourly,
-    models: model === "gfs" ? "gfs_global" : "ecmwf_ifs",
+    hourly: Object.values(hourly).join(),
+    models: models.join(),
     wind_speed_unit: "ms",
     timeformat: "unixtime",
     timezone: "auto",
-    forecast_days: 11,
+    forecast_days: 16,
   });
   const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!res.ok)
@@ -44,37 +100,32 @@ async function global(model, lat, lon, start) {
         : "Forecast service " + res.status,
     );
   const d = await res.json(),
-    h = d.hourly,
-    hours = [];
-  h.time.forEach((s, i) => {
-    if (s * 1000 < start - 2 * H || h.temperature_2m[i] == null) return;
-    hours.push({
-      time: s * 1000,
-      t: h.temperature_2m[i],
-      feels: h.apparent_temperature[i],
-      rain: h.precipitation[i],
-      snow: h.snowfall[i],
-      code: h.weather_code[i],
-      cloud: h.cloud_cover[i],
-      pressure: h.pressure_msl[i],
-      wind: h.wind_speed_10m[i],
-      gust: h.wind_gusts_10m[i],
-      dir: h.wind_direction_10m[i],
-    });
-  });
-  if (!hours.length) throw Error("Forecast unavailable");
-  return { hours, offset: d.utc_offset_seconds * 1000, lat, lon };
+    series = {};
+  for (const model of models) {
+    // Names carry the model only when a request asks for several.
+    const suffix = models.length > 1 ? "_" + model : "";
+    const lists = Object.entries(hourly).map(([key, name]) => [
+      key,
+      d.hourly[name + suffix] || [],
+    ]);
+    series[model] = d.hourly.time
+      .map((s, i) => ({
+        time: s * 1000,
+        ...Object.fromEntries(lists.map(([key, list]) => [key, list[i]])),
+      }))
+      .filter((p) => p.time >= start - 2 * H && p.t != null);
+  }
+  return { offset: d.utc_offset_seconds * 1000, series };
 }
-async function weatherNext(lat, lon, start, last) {
+async function weatherNext(lat, lon, start) {
   let series,
     estimated = false;
   try {
-    [series] = await request([L.latLng(lat, lon)], start, last, () => true, {
+    [series] = await request([L.latLng(lat, lon)], start, LONGEST, () => true, {
       extra: ["apparent_temperature", P, "snowfall"],
-      days: 11,
     });
   } catch (err) {
-    series = estimate(lat, lon, last);
+    series = estimate(lat, lon);
     if (!series) throw err;
     estimated = true;
   }
@@ -240,8 +291,12 @@ const fade = (cols, key, i) => {
     b = cols[i + 1]?.[key] ?? v;
   return `background:linear-gradient(90deg,${windColor((a + v) / 2)},${windColor(v)},${windColor((b + v) / 2)})`;
 };
-export function table(data, step, mode) {
-  const cols = columns(data, step);
+// "peers" are columns that share this table's scale, for comparing models.
+let uid = 0;
+export function table(data, step, mode, peers) {
+  const cols = columns(data, step),
+    all = peers || cols,
+    hill = "hill" + uid++;
   if (!cols.length) return { cols, html: "", rows: [] };
   const width = cols.length * COL;
   const ends = cols.map((c, i) => cols[i + 1]?.id !== c.id);
@@ -272,16 +327,14 @@ export function table(data, step, mode) {
   const shades = `<div class="nights">${cols.map((c, i) => (c.light ? "" : `<i style="left:${i * COL}px"></i>`)).join("")}</div>`;
   const hoursRow = row("r-hour", (c) => hourText(c.hour, true));
   const icons = row("r-icon", (c) => weatherIcon(c, data.lat, data.lon));
-  const temps = cols.map((c) => c.t),
+  const temps = all.map((c) => c.t),
     lo = Math.min(...temps),
     span = Math.max(8, Math.max(...temps) - lo);
-  const arrows = row(
-    "r-dir",
-    (c) =>
-      `<svg viewBox="0 0 16 16" style="transform:rotate(${Math.round(c.dir + 180)}deg)"><path d="M8 1l5 6H10v8H6V7H3Z"/></svg>`,
-  );
+  const arrow = (c) =>
+    `<svg viewBox="0 0 16 16" style="transform:rotate(${Math.round(c.dir + 180)}deg)"><path d="M8 1l5 6H10v8H6V7H3Z"/></svg>`;
+  const arrows = row("r-dir", arrow);
   const wind = row("r-wind", (c, i) => [
-    format("wind", c.wind),
+    (mode === "compare" ? arrow(c) : "") + format("wind", c.wind),
     fade(cols, "wind", i),
   ]);
   const gusts = cols.some((c) => c.gust != null)
@@ -295,10 +348,10 @@ export function table(data, step, mode) {
   if (mode === "meteogram") {
     const height = 150,
       points = cols.map((c, i) => [x(i), 70 - (46 * (c.t - lo)) / span]);
-    const press = cols.map((c) => c.pressure).filter((v) => v != null),
+    const press = all.map((c) => c.pressure).filter((v) => v != null),
       pLo = Math.min(...press),
       pSpan = Math.max(12, Math.max(...press) - pLo);
-    const peak = Math.max(step, ...cols.map((c) => c.rain));
+    const peak = Math.max(step, ...all.map((c) => c.rain));
     let tags = "";
     points.forEach(([px, y], i) => {
       if (i % 2 === 0)
@@ -338,32 +391,34 @@ export function table(data, step, mode) {
     );
     graph = "";
   } else {
+    const compare = mode === "compare";
     const line = curve(
       cols.map((c, i) => [x(i), 52 - (44 * (c.t - lo)) / span]),
     );
-    graph = `<svg class="hill" width="${width}" height="66"><defs><linearGradient id="hill" x2="0" y2="1"><stop stop-color="#d7e85f" stop-opacity=".75"/><stop offset=".55" stop-color="#a5e58c" stop-opacity=".6"/><stop offset="1" stop-color="#c9f3c9" stop-opacity=".1"/></linearGradient></defs><path d="${line}H${width}V66H0Z" fill="url(#hill)"/></svg>`;
+    graph = `<svg class="hill" width="${width}" height="66"><defs><linearGradient id="${hill}" x2="0" y2="1"><stop stop-color="#d7e85f" stop-opacity=".75"/><stop offset=".55" stop-color="#a5e58c" stop-opacity=".6"/><stop offset="1" stop-color="#c9f3c9" stop-opacity=".1"/></linearGradient></defs><path d="${line}H${width}V66H0Z" fill="url(#${hill})"/></svg>`;
     body =
       row("r-temp", (c) => format("temp", c.t) + "°") +
-      row("r-feels", (c) =>
-        c.feels == null ? "" : format("temp", c.feels) + "°",
-      ) +
+      (compare
+        ? ""
+        : row("r-feels", (c) =>
+            c.feels == null ? "" : format("temp", c.feels) + "°",
+          )) +
       row("r-rain", (c) =>
         c.rain < 0.05
           ? ""
           : `<span class="${c.snow > 0.1 ? "snow" : ""}">${format("rain", c.rain)}</span>`,
       ) +
       wind +
-      gusts +
-      arrows;
+      (compare ? "" : gusts + arrows);
     labels.push(
       ["r-icon", "", ""],
       ["r-temp", "Temperature", "temp"],
-      ["r-feels", "Feels like", "temp"],
+      ...(compare ? [] : [["r-feels", "Feels like", "temp"]]),
       ["r-rain", "Rain", "rain"],
       ["r-wind", "Wind", "wind"],
     );
-    if (gusts) labels.push(["r-gust", "Wind gusts", "wind"]);
-    labels.push(["r-dir", "Wind dir.", ""]);
+    if (gusts && !compare) labels.push(["r-gust", "Wind gusts", "wind"]);
+    if (!compare) labels.push(["r-dir", "Wind dir.", ""]);
   }
   return {
     cols,
@@ -373,7 +428,7 @@ export function table(data, step, mode) {
           `<div class="${cls}"><span>${name}</span>${group ? `<button data-unit="${group}" title="Change unit">${unit(group)}</button>` : ""}</div>`,
       )
       .join(""),
-    html: `<div class="sheet" style="width:${width}px">${shades}${graph}<table style="width:${width}px"><colgroup>${`<col style="width:${COL}px">`.repeat(cols.length)}</colgroup>${head}${hoursRow}${icons}${body}</table><i id="cursor"></i></div>`,
+    html: `<div class="sheet" style="width:${width}px">${shades}${graph}<table style="width:${width}px"><colgroup>${`<col style="width:${COL}px">`.repeat(cols.length)}</colgroup>${head}${hoursRow}${icons}${body}</table></div>`,
   };
 }
 
