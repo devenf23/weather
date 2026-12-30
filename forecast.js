@@ -217,11 +217,15 @@ export function weatherIcon(p, lat, lon, size = 26) {
     p.code ?? (p.rain > 0.1 ? 61 : p.cloud > 75 ? 3 : p.cloud > 25 ? 2 : 0);
   const snow = (code >= 71 && code <= 77) || code === 85 || code === 86,
     storm = code >= 95,
+    // The same limit as for the rain number in the tables.
+    pour = storm && (p.total ?? p.rain) >= 0.05,
     fog = code === 45 || code === 48,
     wet = code >= 51 && !snow,
     open = code < 3 || (code >= 80 && code <= 86);
   const label = storm
-    ? "Thunderstorm"
+    ? pour
+      ? "Thunderstorm with rain"
+      : "Thunderstorm"
     : snow
       ? "Snow"
       : fog
@@ -250,6 +254,9 @@ export function weatherIcon(p, lat, lon, size = 26) {
     }</g>`;
   if (code > 0)
     art += `<path d="M8 22a5 5 0 0 1 0-10 8 8 0 0 1 15 0 5 5 0 1 1 1 10Z" fill="${code === 3 || wet || snow || storm ? "#8f9499" : "#b3b8bd"}"/>`;
+  if (pour)
+    art +=
+      '<path d="m8 24-2 5m20-5-2 5m-3-1-1 3" stroke="#1d8fe8" stroke-width="2.4" stroke-linecap="round"/>';
   if (storm) art += '<path d="M16 17h5l-4 6h4l-9 9 3-7h-4Z" fill="#ffb300"/>';
   else if (snow)
     art +=
@@ -305,14 +312,18 @@ export function hourText(h, html = false) {
 export function columns(data, step) {
   const cols = [];
   let rain = 0,
-    snow = 0;
+    snow = 0,
+    storm = 0;
   for (const p of data.hours) {
+    // A storm in any hour of the column must show, not only in its last hour.
+    if (p.code >= 95) storm = Math.max(storm, p.code);
     rain += p.rain || 0;
     snow += p.snow || 0;
     const local = new Date(p.time + data.offset);
     if (local.getUTCHours() % step) continue;
     cols.push({
       ...p,
+      code: storm || p.code,
       rain,
       snow,
       hour: local.getUTCHours(),
@@ -320,7 +331,7 @@ export function columns(data, step) {
       date: local,
       light: sunUp(p.time, data.lat, data.lon),
     });
-    rain = snow = 0;
+    rain = snow = storm = 0;
   }
   return cols;
 }
@@ -342,6 +353,39 @@ const fade = (cols, key, i) => {
   return `background:linear-gradient(90deg,${windColor((a + v) / 2)},${windColor(v)},${windColor((b + v) / 2)})`;
 };
 // "peers" are columns that share this table's scale, for comparing models.
+// Rain as one smooth surface through the amount in each column. The slopes are
+// monotone, so it never dips below zero or rises above the wettest column.
+function water(cols, floor, height, id) {
+  const y = cols.map((c) => (c.rain >= 0.05 ? height(c) : 0));
+  if (!y.some(Boolean)) return "";
+  const width = cols.length * COL,
+    rise = y.map((v, i) => (y[i + 1] ?? v) - v),
+    slope = y.map((_, i) => {
+      const a = rise[i - 1] || 0,
+        b = rise[i];
+      return a * b > 0 ? (2 * a * b) / (a + b) : 0;
+    });
+  const up = (v) => (floor - v).toFixed(1);
+  let path = `M0 ${floor}V${up(y[0])}H${COL / 2}`;
+  for (let i = 1; i < y.length; i++) {
+    const at = (i + 0.5) * COL;
+    path += `C${at - (COL * 2) / 3} ${up(y[i - 1] + slope[i - 1] / 3)} ${at - COL / 3} ${up(y[i] - slope[i] / 3)} ${at} ${up(y[i])}`;
+  }
+  // Blend the color where rain turns into snow. Dry columns do not count.
+  const stops = [];
+  let last;
+  cols.forEach((c, i) => {
+    if (!y[i]) return;
+    const kind = c.snow > 0.1 ? "snow" : "rain",
+      stop = (n) =>
+        `<stop class="${kind}" offset="${((n + 0.5) / cols.length).toFixed(5)}"/>`;
+    if (last && last.kind !== kind) stops.push(last.stop(last.i), stop(i));
+    else if (!last) stops.push(stop(i));
+    last = { kind, i, stop };
+  });
+  return `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x2="${width}">${stops.join("")}</linearGradient></defs><path class="water" d="${path}H${width}V${floor}Z" fill="url(#${id})"/>`;
+}
+
 let uid = 0;
 export function table(data, step, mode, peers) {
   const cols = columns(data, step),
@@ -402,20 +446,18 @@ export function table(data, step, mode, peers) {
       pLo = Math.min(...press),
       pSpan = Math.max(12, Math.max(...press) - pLo);
     const peak = Math.max(step, ...all.map((c) => c.rain));
+    const rainHeight = (c) => Math.max(2, (52 * c.rain) / peak);
     let tags = "";
     points.forEach(([px, y], i) => {
       if (i % 2 === 0)
         tags += `<text x="${px}" y="${y - 6}">${format("temp", cols[i].t)}°</text>`;
     });
-    const bars = cols
+    const sky = cols
       .map((c, i) => {
-        const h = c.rain > 0.05 ? Math.max(2, (52 * c.rain) / peak) : 0;
-        return (
-          `<rect x="${i * COL}" y="0" width="${COL}" height="${((c.cloud || 0) / 100) * 20}" fill="#9aa3ab" opacity="${0.25 + (c.cloud || 0) / 180}"/>` +
-          (h
-            ? `<rect x="${i * COL + 3}" y="${height - h}" width="${COL - 6}" height="${h}" fill="${c.snow > 0.1 ? "#8fc6ef" : "#3f8fdc"}"/><text class="mm" x="${x(i)}" y="${height - h - 3}">${format("rain", c.rain)}</text>`
-            : "")
-        );
+        const cloud = `<rect x="${i * COL}" y="0" width="${COL}" height="${((c.cloud || 0) / 100) * 20}" fill="#9aa3ab" opacity="${0.25 + (c.cloud || 0) / 180}"/>`;
+        return c.rain >= 0.05
+          ? `${cloud}<text class="mm" x="${x(i)}" y="${height - rainHeight(c) - 3}">${format("rain", c.rain)}</text>`
+          : cloud;
       })
       .join("");
     const pPath = press.length
@@ -430,7 +472,7 @@ export function table(data, step, mode, peers) {
       : "";
     const line = curve(points);
     body =
-      `<tr class="r-graph"><td colspan="${cols.length}"><svg width="${width}" height="${height}">${bars}<path d="${line}H${width}V${height}H0Z" fill="#ffb44720"/><path d="${line}H${width}" fill="none" stroke="#e8590c" stroke-width="2"/>${pPath}${tags}</svg></td></tr>` +
+      `<tr class="r-graph"><td colspan="${cols.length}"><svg width="${width}" height="${height}">${water(cols, height, rainHeight, hill)}${sky}<path d="${line}H${width}V${height}H0Z" fill="#ffb44720"/><path d="${line}H${width}" fill="none" stroke="#e8590c" stroke-width="2"/>${pPath}${tags}</svg></td></tr>` +
       wind +
       arrows;
     labels.push(
@@ -445,19 +487,14 @@ export function table(data, step, mode, peers) {
     const line = curve(
       cols.map((c, i) => [x(i), 52 - (44 * (c.t - lo)) / span]),
     );
-    // Rain bars stand on the bottom edge of the rain row, behind the numbers.
-    // The scale is fixed, so a height means the same in every model. The square
-    // root keeps light rain visible.
+    // Rain rises from the bottom edge of the rain row, behind the numbers. The
+    // scale is fixed, so a height means the same in every model. The square root
+    // keeps light rain visible.
     const floor = compare ? 63 : 81,
       full = (10 * step) / 3;
-    const bars = cols
-      .map((c, i) => {
-        if (!(c.rain >= 0.05)) return "";
-        const h = Math.max(3, 42 * Math.min(1, Math.sqrt(c.rain / full)));
-        return `<rect class="bar-${c.snow > 0.1 ? "snow" : "rain"}" x="${i * COL + 1}" y="${(floor - h).toFixed(1)}" width="${COL - 2}" height="${h.toFixed(1)}"/>`;
-      })
-      .join("");
-    graph = `<svg class="hill" width="${width}" height="${floor}"><defs><linearGradient id="${hill}" x2="0" y2="1"><stop stop-color="#d7e85f" stop-opacity=".75"/><stop offset=".55" stop-color="#a5e58c" stop-opacity=".6"/><stop offset="1" stop-color="#c9f3c9" stop-opacity=".1"/></linearGradient></defs><path d="${line}H${width}V66H0Z" fill="url(#${hill})"/>${bars}</svg>`;
+    const rainHeight = (c) =>
+      Math.max(3, 42 * Math.min(1, Math.sqrt(c.rain / full)));
+    graph = `<svg class="hill" width="${width}" height="${floor}"><defs><linearGradient id="${hill}" x2="0" y2="1"><stop stop-color="#d7e85f" stop-opacity=".75"/><stop offset=".55" stop-color="#a5e58c" stop-opacity=".6"/><stop offset="1" stop-color="#c9f3c9" stop-opacity=".1"/></linearGradient></defs><path d="${line}H${width}V66H0Z" fill="url(#${hill})"/>${water(cols, floor, rainHeight, hill + "w")}</svg>`;
     body =
       row("r-temp", (c) => format("temp", c.t) + "°") +
       (compare
@@ -525,7 +562,7 @@ export function widget(data) {
             (p) => new Date(p.time + data.offset).getUTCHours() === 13,
           ) || d.hours[d.hours.length >> 1];
 
-      return `<li style="width:${wide}%"><span>${dayName(d.date, "short").toUpperCase()}</span>${weatherIcon({ ...noon, code: summary(d.hours) ?? noon.code }, data.lat, data.lon, 28)}<b>${format("temp", Math.min(...t))}° / <strong>${format("temp", Math.max(...t))}°</strong></b></li>`;
+      return `<li style="width:${wide}%"><span>${dayName(d.date, "short").toUpperCase()}</span>${weatherIcon({ ...noon, code: summary(d.hours) ?? noon.code, total: d.hours.reduce((n, p) => n + (p.rain || 0), 0) }, data.lat, data.lon, 28)}<b>${format("temp", Math.min(...t))}° / <strong>${format("temp", Math.max(...t))}°</strong></b></li>`;
     })
     .join("");
   return `<ul><svg viewBox="0 0 100 36" preserveAspectRatio="none"><path d="${line}V36H0Z"/></svg>${dayHtml}</ul><div class="strip" style="background:linear-gradient(90deg,${strip})"></div><div class="drops">${drops}</div>`;

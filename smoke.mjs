@@ -118,25 +118,27 @@ async function check(width, height) {
     await page.innerText(".r-temp td:nth-child(" + (await column(page)) + ")"),
   );
   assert.ok(Math.abs(onMap - inTable) <= 4, `map ${onMap}, table ${inTable}`);
-  // Every hour with rain has a bar, and more rain never has a lower one.
+  // The rain curve stands above every wet hour only, and more rain is never lower.
   const rain = await page.evaluate(() => {
-    const bars = [...document.querySelectorAll("#scroll .hill rect")].map(
-      (r) => [+r.getAttribute("x"), +r.getAttribute("height")],
-    );
-    const wet = [...document.querySelectorAll("#scroll .r-rain td")].flatMap(
-      (td, i) => (td.innerText.trim() ? [[i * 30 + 1, +td.innerText]] : []),
-    );
-    return { bars, wet };
+    const svg = document.querySelector("#scroll .hill"),
+      shape = svg.querySelector(".water"),
+      floor = +svg.getAttribute("height");
+    return [...document.querySelectorAll("#scroll .r-rain td")].map((td, i) => {
+      let height = 0;
+      while (
+        shape?.isPointInFill(
+          new DOMPoint(i * 30 + 15, floor - height - 0.25),
+        ) &&
+        height < floor
+      )
+        height += 0.5;
+      return { mm: +td.innerText, height };
+    });
   });
-  assert.deepEqual(
-    rain.bars.map((b) => b[0]),
-    rain.wet.map((w) => w[0]),
-  );
-  rain.wet.forEach(([, mm], i) =>
-    rain.wet.forEach(([, other], j) =>
-      assert.ok(mm <= other || rain.bars[i][1] >= rain.bars[j][1]),
-    ),
-  );
+  for (const a of rain) {
+    assert.equal(a.height > 0, a.mm > 0, JSON.stringify(a));
+    for (const b of rain) assert.ok(a.mm <= b.mm || a.height >= b.height - 0.5);
+  }
   await page.click("[data-tab=meteogram]");
   await page.waitForSelector(".r-graph svg");
   await page.selectOption("#tabs select", "gfs");

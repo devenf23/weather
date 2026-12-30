@@ -4,7 +4,7 @@
 
 A weather map with a layout modeled on Windy. Drag to pan and click for the value at a point. The orange arrow opens the full forecast table and meteogram for that location. ECMWF and WeatherNext 3 run for 15 days and GFS for 16, counted from the start of the model run. Compare forecasts shows up to 18 models for the location on one time axis. Regional models appear only inside their area. The map timeline uses the device time zone. ECMWF and GFS tables use the time zone of the location. The address bar holds the layer, position and zoom, so a link reopens the same view.
 
-Zoom goes down to street level, with the same limit as Windy. Weather radar shows the last two hours of observations and picks up new frames while it is open. Compare forecasts shows next to each name how long ago the newest run of that model became available. Bars in the forecast tables show the amount of rain, or snow in a lighter blue, on a fixed scale. In Compare forecasts, sideways and up-and-down scrolling are separate.
+Zoom goes down to street level, with the same limit as Windy. Weather radar shows the last two hours of observations and picks up new frames while it is open. Compare forecasts shows next to each name how long ago the newest run of that model became available. A blue curve in the forecast tables shows the amount of rain, or snow in a lighter blue, on a fixed scale. In Compare forecasts, sideways and up-and-down scrolling are separate.
 
 Layers: weather radar, wind, gusts, rain and snow, temperature, clouds, waves, pressure, humidity, CAPE and visibility. Click a unit in the legend or the table to change it.
 

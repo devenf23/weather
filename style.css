@@ -10,6 +10,11 @@
   --cream: #fff3e1;
   --panel: 239px;
   --rows: 125px;
+  /* Phones with rounded corners report safe areas. Others report zero. */
+  --under: env(safe-area-inset-bottom, 0px);
+  --corner: min(14px, var(--under));
+  --near: env(safe-area-inset-left, 0px);
+  --far: env(safe-area-inset-right, 0px);
 }
 body {
   margin: 0;
@@ -414,7 +419,7 @@ canvas {
 #layers {
   position: fixed;
   z-index: 2;
-  right: 10px;
+  right: calc(10px + var(--far));
   top: 14px;
   color: var(--cream);
 }
@@ -574,8 +579,8 @@ canvas {
 #controls {
   position: fixed;
   z-index: 2;
-  right: 8px;
-  bottom: 0;
+  right: calc(8px + var(--far));
+  bottom: var(--under);
   width: 320px;
   color: var(--cream);
 }
@@ -665,9 +670,9 @@ canvas {
 #timeline {
   position: fixed;
   z-index: 2;
-  left: 75px;
-  right: 360px;
-  bottom: 0;
+  left: calc(75px + var(--near));
+  right: calc(360px + var(--far));
+  bottom: var(--under);
   height: 32px;
 }
 #play {
@@ -779,9 +784,9 @@ body:not(.radar) .radar-only,
 #radar {
   position: fixed;
   z-index: 2;
-  left: 30px;
-  right: 360px;
-  bottom: 8px;
+  left: calc(30px + var(--near));
+  right: calc(360px + var(--far));
+  bottom: calc(8px + var(--under));
   max-width: 620px;
   height: 34px;
   display: flex;
@@ -981,11 +986,15 @@ body:not(.radar) .radar-only,
   left: 0;
   top: 64px;
 }
-.bar-rain {
-  fill: #4a9fe8a6;
+.hill .rain,
+.r-graph .rain {
+  stop-color: #4a9fe8;
+  stop-opacity: 0.68;
 }
-.bar-snow {
-  fill: #a9d6f5c0;
+.hill .snow,
+.r-graph .snow {
+  stop-color: #a9d6f5;
+  stop-opacity: 0.8;
 }
 .r-day,
 .r-day td {
@@ -1130,13 +1139,14 @@ body:not(.radar) .radar-only,
   border-top-color: var(--orange);
 }
 #tabs {
-  height: 40px;
+  height: calc(40px + var(--under));
   background: var(--red);
   color: #f8f8f8;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 15px 0 38px;
+  padding: 0 calc(15px + var(--corner) + var(--far)) var(--under)
+    calc(38px + var(--near));
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -1408,7 +1418,7 @@ body:not(.radar) .radar-only,
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 26px 10px;
+  padding: 26px 10px calc(26px + var(--under));
   font-size: 12px;
   color: #ccc;
 }
@@ -1451,7 +1461,7 @@ body:not(.radar) .radar-only,
   .picking #brand,
   .detail-open #brand,
   #timeline {
-    right: 345px;
+    right: calc(345px + var(--far));
   }
 }
 @media (max-width: 729px) {
@@ -1490,8 +1500,8 @@ body:not(.radar) .radar-only,
   }
   #layers {
     top: auto;
-    right: 6px;
-    bottom: calc(76px + env(safe-area-inset-bottom));
+    right: calc(6px + var(--corner));
+    bottom: calc(76px + var(--under));
   }
   #layers #menu {
     margin: 0;
@@ -1514,7 +1524,9 @@ body:not(.radar) .radar-only,
     height: 19px;
   }
   #controls {
-    padding-bottom: env(safe-area-inset-bottom);
+    padding: 0 var(--corner) var(--under);
+    bottom: 0;
+
     background: var(--gray);
   }
   #credit {
@@ -1527,7 +1539,7 @@ body:not(.radar) .radar-only,
   #timeline {
     left: 0;
     right: 0;
-    bottom: calc(19px + env(safe-area-inset-bottom));
+    bottom: calc(19px + var(--under));
     height: 45px;
     background: var(--gray);
   }
@@ -1535,7 +1547,8 @@ body:not(.radar) .radar-only,
     left: 0;
     bottom: 0;
     height: 45px;
-    width: 52px;
+    width: calc(52px + var(--corner));
+    padding-left: var(--corner);
     border-radius: 0;
     background: var(--gray);
     color: var(--cream);
@@ -1577,7 +1590,7 @@ body:not(.radar) .radar-only,
   #track output {
     position: fixed;
     left: 50%;
-    bottom: calc(71px + env(safe-area-inset-bottom));
+    bottom: calc(71px + var(--under));
     font-size: 17px;
     padding: 6px 18px;
   }
@@ -1598,10 +1611,10 @@ body:not(.radar) .radar-only,
   #radar {
     left: 0;
     right: 0;
-    bottom: calc(19px + env(safe-area-inset-bottom));
+    bottom: calc(19px + var(--under));
     height: 45px;
     max-width: none;
-    padding: 0 10px;
+    padding: 0 calc(10px + var(--corner));
     background: var(--gray);
   }
   #radar .past {
@@ -1628,7 +1641,7 @@ body:not(.radar) .radar-only,
     font-size: 10px;
   }
   #tabs {
-    padding: 0 10px;
+    padding: 0 calc(10px + var(--corner)) var(--under);
     gap: 4px;
   }
   #tabs label {
