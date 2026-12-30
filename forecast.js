@@ -395,7 +395,19 @@ export function table(data, step, mode, peers) {
     const line = curve(
       cols.map((c, i) => [x(i), 52 - (44 * (c.t - lo)) / span]),
     );
-    graph = `<svg class="hill" width="${width}" height="66"><defs><linearGradient id="${hill}" x2="0" y2="1"><stop stop-color="#d7e85f" stop-opacity=".75"/><stop offset=".55" stop-color="#a5e58c" stop-opacity=".6"/><stop offset="1" stop-color="#c9f3c9" stop-opacity=".1"/></linearGradient></defs><path d="${line}H${width}V66H0Z" fill="url(#${hill})"/></svg>`;
+    // Rain bars stand on the bottom edge of the rain row, behind the numbers.
+    // The scale is fixed, so a height means the same in every model. The square
+    // root keeps light rain visible.
+    const floor = compare ? 63 : 81,
+      full = (10 * step) / 3;
+    const bars = cols
+      .map((c, i) => {
+        if (!(c.rain >= 0.05)) return "";
+        const h = Math.max(3, 42 * Math.min(1, Math.sqrt(c.rain / full)));
+        return `<rect class="bar-${c.snow > 0.1 ? "snow" : "rain"}" x="${i * COL + 1}" y="${(floor - h).toFixed(1)}" width="${COL - 2}" height="${h.toFixed(1)}"/>`;
+      })
+      .join("");
+    graph = `<svg class="hill" width="${width}" height="${floor}"><defs><linearGradient id="${hill}" x2="0" y2="1"><stop stop-color="#d7e85f" stop-opacity=".75"/><stop offset=".55" stop-color="#a5e58c" stop-opacity=".6"/><stop offset="1" stop-color="#c9f3c9" stop-opacity=".1"/></linearGradient></defs><path d="${line}H${width}V66H0Z" fill="url(#${hill})"/>${bars}</svg>`;
     body =
       row("r-temp", (c) => format("temp", c.t) + "°") +
       (compare

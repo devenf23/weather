@@ -981,6 +981,12 @@ body:not(.radar) .radar-only,
   left: 0;
   top: 64px;
 }
+.bar-rain {
+  fill: #4a9fe8a6;
+}
+.bar-snow {
+  fill: #a9d6f5c0;
+}
 .r-day,
 .r-day td {
   height: 28px;
@@ -1040,7 +1046,7 @@ body:not(.radar) .radar-only,
   color: #042ca5;
 }
 .r-rain .snow {
-  color: #4992d8;
+  color: #1c66ad;
 }
 .r-wind,
 .r-wind td {

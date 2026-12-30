@@ -118,6 +118,25 @@ async function check(width, height) {
     await page.innerText(".r-temp td:nth-child(" + (await column(page)) + ")"),
   );
   assert.ok(Math.abs(onMap - inTable) <= 4, `map ${onMap}, table ${inTable}`);
+  // Every hour with rain has a bar, and more rain never has a lower one.
+  const rain = await page.evaluate(() => {
+    const bars = [...document.querySelectorAll("#scroll .hill rect")].map(
+      (r) => [+r.getAttribute("x"), +r.getAttribute("height")],
+    );
+    const wet = [...document.querySelectorAll("#scroll .r-rain td")].flatMap(
+      (td, i) => (td.innerText.trim() ? [[i * 30 + 1, +td.innerText]] : []),
+    );
+    return { bars, wet };
+  });
+  assert.deepEqual(
+    rain.bars.map((b) => b[0]),
+    rain.wet.map((w) => w[0]),
+  );
+  rain.wet.forEach(([, mm], i) =>
+    rain.wet.forEach(([, other], j) =>
+      assert.ok(mm <= other || rain.bars[i][1] >= rain.bars[j][1]),
+    ),
+  );
   await page.click("[data-tab=meteogram]");
   await page.waitForSelector(".r-graph svg");
   await page.selectOption("#tabs select", "gfs");
