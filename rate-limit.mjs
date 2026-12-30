@@ -17,43 +17,46 @@ try {
   const home = "http://localhost:4200/#temp,48.857,2.352,5";
   const counts = [];
   let limited = false;
-  await page.route("https://ensemble-api.open-meteo.com/v1/**", async (route) => {
-    const lats = new URL(route.request().url()).searchParams
-      .get("latitude")
-      .split(",")
-      .map(Number);
-    const n = lats.length;
-    counts.push(n);
-    if (limited)
-      return route.fulfill({
-        status: 429,
-        headers: { "Retry-After": "30" },
-        body: "Rate limited",
+  await page.route(
+    "https://ensemble-api.open-meteo.com/v1/**",
+    async (route) => {
+      const lats = new URL(route.request().url()).searchParams
+        .get("latitude")
+        .split(",")
+        .map(Number);
+      const n = lats.length;
+      counts.push(n);
+      if (limited)
+        return route.fulfill({
+          status: 429,
+          headers: { "Retry-After": "30" },
+          body: "Rate limited",
+        });
+      const time = Array.from(
+        { length: 384 },
+        (_, i) => 3600 * (Math.floor(Date.now() / 3600000) + i),
+      );
+      // Temperature equals latitude, which exposes a flipped or shifted grid.
+      const hourly = (lat) => ({
+        time,
+        // The run ends before the last calendar day does.
+        temperature_2m: time.map((_, i) => (i < 340 ? lat : null)),
+        wind_speed_10m: time.map(() => 12),
+        wind_direction_10m: time.map(() => 45),
+        precipitation: time.map(() => 0),
+        weather_code: time.map(() => 0),
+        cloud_cover: time.map(() => 10),
+        rain: time.map(() => 0),
+        snowfall: time.map(() => 0),
+        pressure_msl: time.map(() => 1015),
+        relative_humidity_2m: time.map(() => 60),
+        apparent_temperature: time.map(() => lat),
       });
-    const time = Array.from(
-      { length: 384 },
-      (_, i) => 3600 * (Math.floor(Date.now() / 3600000) + i),
-    );
-    // Temperature equals latitude, which exposes a flipped or shifted grid.
-    const hourly = (lat) => ({
-      time,
-      // The run ends before the last calendar day does.
-      temperature_2m: time.map((_, i) => (i < 340 ? lat : null)),
-      wind_speed_10m: time.map(() => 12),
-      wind_direction_10m: time.map(() => 45),
-      precipitation: time.map(() => 0),
-      weather_code: time.map(() => 0),
-      cloud_cover: time.map(() => 10),
-      rain: time.map(() => 0),
-      snowfall: time.map(() => 0),
-      pressure_msl: time.map(() => 1015),
-      relative_humidity_2m: time.map(() => 60),
-      apparent_temperature: time.map(() => lat),
-    });
-    await route.fulfill({
-      json: lats.map((lat) => ({ hourly: hourly(lat) })),
-    });
-  });
+      await route.fulfill({
+        json: lats.map((lat) => ({ hourly: hourly(lat) })),
+      });
+    },
+  );
   const ready = () =>
     page.waitForFunction(
       () =>
