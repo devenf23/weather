@@ -27,7 +27,8 @@ export const map = L.map("map", {
   scrollWheelZoom: false,
   bounceAtZoomLimits: false,
   minZoom: Math.max(2, Math.ceil(Math.log2(innerWidth / 256))),
-  maxZoom: 11,
+  // The same limit as Windy.
+  maxZoom: 16,
   doubleClickZoom: false,
 });
 

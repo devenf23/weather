@@ -45,5 +45,15 @@ export function board(models, step, mode, now) {
   const more = off.length
     ? `<div class="hidden-models"><span>Hidden models:</span>${off.map((m) => `<button data-hide="${m.id}" aria-label="Show ${m.name}">${icon("eye")}${m.name}</button>`).join("")}</div>`
     : "";
-  return { html: `<div class="stack">${html}</div>` + more, cursor };
+  // A fixed width lets the browser skip the layout of models out of view.
+  const width = every.length
+    ? x(Math.max(...every.map((c) => c.time))) + COL
+    : 0;
+  return {
+    html:
+      `<div class="stack ${mode}"><div class="lane" style="width:calc(var(--rows) + ${width}px)">${html}</div></div>` +
+      more +
+      '<div class="rail"><i></i></div>',
+    cursor,
+  };
 }

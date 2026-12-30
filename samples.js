@@ -74,7 +74,10 @@ export async function loadSamples(start, current) {
     size = 256 * 2 ** zoom,
     origin = map.project(map.getCenter(), zoom).subtract([W / 2, H / 2]);
   // Snap to world coordinates so a pan only needs newly visible rows or columns.
-  const step = size / 2 ** Math.floor(Math.log2((10 * size) / Math.max(W, H)));
+  // Samples closer than 0.18 degrees would only repeat the same model cell.
+  const step =
+    size /
+    2 ** Math.min(11, Math.floor(Math.log2((10 * size) / Math.max(W, H))));
   const corner = L.point(
     Math.floor(origin.x / step) * step,
     Math.floor(origin.y / step) * step,

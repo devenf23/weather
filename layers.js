@@ -123,12 +123,38 @@ const visibility = [
   [20, 85, 135, 145],
   [40, 105, 125, 140],
 ];
+const radar = [
+  [0, 107, 107, 107],
+  [10, 160, 153, 125],
+  [14.9, 190, 180, 140],
+  [15, 136, 221, 238],
+  [20, 0, 163, 224],
+  [30, 0, 85, 136],
+  [34.9, 0, 71, 104],
+  [35, 255, 238, 0],
+  [40, 255, 170, 0],
+  [45, 255, 68, 0],
+  [50, 193, 0, 0],
+  [54.9, 93, 0, 0],
+  [55, 255, 170, 255],
+  [64, 255, 78, 255],
+];
 export const U = "wind_u_component_10m",
   V = "wind_v_component_10m",
   T = "temperature_2m",
   P = "pressure_msl";
 // "text" is the unit group. "ticks" are legend values in base units.
+// A "live" layer shows observations and has no forecast fields.
 export const LAYERS = {
+  radar: {
+    name: "Weather radar",
+    icon: "radar",
+    unit: "dbz",
+    ramp: radar,
+    vars: [],
+    live: true,
+    ticks: [10, 20, 30, 40, 50, 60],
+  },
   wind: {
     name: "Wind",
     icon: "wind",
@@ -240,6 +266,7 @@ const UNITS = {
   pressure: { hPa: (v) => v, inHg: (v) => v * 0.02953 },
   height: { m: (v) => v, ft: (v) => v * 3.28084 },
   distance: { km: (v) => v, mi: (v) => v * 0.621371 },
+  dbz: { dBZ: (v) => v },
   percent: { "%": (v) => v },
   cape: { "J/kg": (v) => v },
 };

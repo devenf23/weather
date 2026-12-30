@@ -109,6 +109,12 @@
         ><a href="https://open-meteo.com/" target="_blank" rel="noreferrer"
           >Weather by Open-Meteo.com</a
         >
+        <span class="radar-only"
+          >·
+          <a href="https://www.rainviewer.com/" target="_blank" rel="noreferrer"
+            >Radar by RainViewer</a
+          ></span
+        >
         ·
         <a href="https://openfreemap.org" target="_blank" rel="noreferrer"
           >OpenFreeMap</a
@@ -144,6 +150,17 @@
         </div>
       </div>
       <i id="needle"></i>
+    </section>
+
+    <section id="radar" hidden aria-label="Radar timeline">
+      <button id="radar-play" aria-label="Play radar">
+        <i data-lucide="play"></i><i data-lucide="pause"></i>
+      </button>
+      <div class="past">
+        <output></output>
+        <input type="range" aria-label="Radar time" min="0" max="0" value="0" />
+      </div>
+      <button id="radar-live" title="Show the newest radar">Live</button>
     </section>
 
     <section id="detail" hidden aria-label="Location forecast">

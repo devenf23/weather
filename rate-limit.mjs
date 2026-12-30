@@ -5,7 +5,11 @@ const server = await preview({
   build: { outDir: "docs" },
   preview: { port: 4200, strictPort: true },
 });
-const browser = await chromium.launch({ channel: "msedge" });
+const browser = await chromium.launch(
+  process.env.BROWSER_PATH
+    ? { executablePath: process.env.BROWSER_PATH }
+    : { channel: "msedge" },
+);
 try {
   const page = await browser.newPage({ locale: "en-GB" });
   await page.addInitScript(() => localStorage.setItem("aero:model", '"wn3"'));

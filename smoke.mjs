@@ -10,7 +10,11 @@ const server = url
       preview: { port: 4199, strictPort: true },
     });
 const base = url || "http://localhost:4199/";
-const browser = await chromium.launch({ channel: "msedge" });
+const browser = await chromium.launch(
+  process.env.BROWSER_PATH
+    ? { executablePath: process.env.BROWSER_PATH }
+    : { channel: "msedge" },
+);
 async function check(width, height) {
   const mobile = width < 500;
   const context = await browser.newContext({
@@ -23,7 +27,11 @@ async function check(width, height) {
   page.setDefaultTimeout(25000);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  page.on("console", (m) => m.type() === "warning" && errors.push(m.text()));
+  page.on("console", (m) => {
+    // Browsers without a GPU report that reading pixels is slow.
+    if (m.type() === "warning" && !m.text().includes("GL Driver Message"))
+      errors.push(m.text());
+  });
   const settled = async () => {
     // Moves and time changes start loading after a short pause.
     await page.waitForTimeout(300);
@@ -44,7 +52,9 @@ async function check(width, height) {
   assert.equal(await page.inputValue(".search input"), "Paris");
   await page.waitForSelector("#widget li:nth-child(4)");
   const covered = async () => {
-    const filled = await page.evaluate(() => {
+    const filled = await page.evaluate(async () => {
+      // Loaded fields are drawn within the next few frames.
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
       const heat = document.querySelector("#heat"),
         c = new OffscreenCanvas(heat.width, heat.height),
         pen = c.getContext("2d", { willReadFrequently: true });
@@ -139,7 +149,7 @@ async function check(width, height) {
   const hours = new Set((await aligned()).filter(Boolean));
   assert.equal(hours.size, 1, "Hours at the cursor: " + [...hours]);
   // Names stay in view at the far end, also for models that stop early.
-  const names = await page.$eval("#board", (pane) => {
+  const names = await page.$eval("#board .stack", (pane) => {
     pane.scrollLeft = pane.scrollWidth;
     const left = [...pane.querySelectorAll("h2, .rows")].map(
       (h) => h.getBoundingClientRect().left,
@@ -150,6 +160,31 @@ async function check(width, height) {
   });
   assert.ok(names.moved > 1000);
   assert.ok(names.left.every((x) => Math.abs(x) < 1));
+  // A slanted trackpad swipe moves the tables in its main direction only.
+  if (!mobile) {
+    const position = () =>
+      page.evaluate(() => [
+        document.querySelector("#board .stack").scrollLeft,
+        document.querySelector("#board").scrollTop,
+      ]);
+    const swipe = async (x, y) => {
+      await page.waitForTimeout(400);
+      const [left, top] = await position();
+      for (let i = 0; i < 8; i++) await page.mouse.wheel(x, y);
+      await page.waitForTimeout(400);
+      const now = await position();
+      return [now[0] - left, now[1] - top];
+    };
+    await page.mouse.move(width / 2, height / 2);
+    const across = await swipe(40, 9),
+      down = await swipe(9, 40);
+    assert.ok(across[0] > 200 && across[1] === 0, "Sideways: " + across);
+    assert.ok(down[1] > 200 && down[0] === 0, "Down: " + down);
+    await page.evaluate(() => {
+      document.querySelector("#board .stack").scrollLeft = 0;
+      document.querySelector("#board").scrollTop = 0;
+    });
+  }
   await page.click("#board [data-pin=icon]");
   assert.equal((await models())[0], "icon");
   await page.click("#board [data-hide=gfs]");
@@ -196,6 +231,28 @@ async function check(width, height) {
   await settled();
   await page.keyboard.press("Escape");
   for (const id of ["rain", "clouds", "waves"]) await layer(id);
+  // The radar shows the last two hours and reads a value at a point.
+  await layer("radar");
+  assert.match(await page.innerText("#radar output"), /\d min ago$/);
+  assert.equal(await page.isVisible("#timeline"), false);
+  await press(width * 0.4, height * 0.6);
+  await page.waitForFunction(() =>
+    /dBZ|Dry|No coverage/.test(document.querySelector("#value").innerText),
+  );
+  await page.click("#radar-play");
+  await page.waitForFunction(
+    () => +document.querySelector("#radar input").value === 3,
+  );
+  await page.click("#radar-live");
+  assert.equal(await page.getAttribute("#radar-live", "aria-pressed"), "true");
+  await layer("wind");
+  assert.equal(await page.isVisible("#timeline"), true);
+  // Street level still shows weather.
+  await page.evaluate(() => (location.hash = "wind,48.85660,2.35220,16"));
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await settled();
+  assert.match(page.url(), /,16$/);
+  await covered();
   assert.deepEqual(errors, []);
   console.log(width, height, "passed", {
     onMap,

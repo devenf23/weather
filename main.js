@@ -36,6 +36,8 @@ import {
   windArrow,
 } from "./forecast.js";
 import { board, hideModel, pinModel } from "./compare.js";
+import { bindRail, dragScroll, lockWheel } from "./scroll.js";
+import { closeRadar, openRadar, radarAt } from "./radar.js";
 import { cooldown } from "./weather.js";
 import {
   createIcons,
@@ -58,6 +60,7 @@ import {
   Pin,
   Play,
   Plus,
+  Radar,
   Rows3,
   Search,
   Thermometer,
@@ -91,6 +94,7 @@ const icons = () =>
       Pin,
       Play,
       Plus,
+      Radar,
       Rows3,
       Search,
       Thermometer,
@@ -149,6 +153,7 @@ if (!MODELS[state.model]) state.model = "ecmwf";
 const offers = (model) =>
   LAYERS[state.layer].vars.every((v) => sourceOf(model, v)) &&
   (state.layer !== "waves" || model === "ecmwf");
+const live = () => !!LAYERS[state.layer].live;
 const active = () => (offers(state.model) ? state.model : "ecmwf");
 
 // ---- Forecast range ----
@@ -212,9 +217,27 @@ async function refresh() {
     model = active(),
     def = LAYERS[layer],
     area = bounds();
+  if (def.live) {
+    clearTimeout(widening);
+    if (frame.layer !== layer) {
+      frame = { layer };
+      paint();
+      $("#loading").hidden = false;
+    }
+    try {
+      await openRadar(showPicker);
+      if (current()) status("");
+    } catch (err) {
+      if (current()) status(err.message + " · Retry");
+    } finally {
+      if (current()) $("#loading").hidden = true;
+    }
+    return;
+  }
   setRange(MODELS[model].hours);
   status("");
   $("#loading").hidden = false;
+  if (LAYERS[frame.layer]?.live) frame = {};
   if (frame.layer !== layer) frame = { ...frame, extra: null };
   if (!state.isobars) frame.pressure = null;
   clearTimeout(widening);
@@ -364,6 +387,9 @@ function showLayers() {
         `<button data-model="${id}" aria-pressed="${id === model}" ${offers(id) ? "" : 'disabled title="This layer is not available in ' + m.name + '"'}>${id === "ecmwf" && state.layer === "waves" ? "ECMWF WAM<small>25km</small>" : m.name + "<small>" + m.note + "</small>"}</button>`,
     )
     .join("");
+  if (live())
+    $("#models").innerHTML =
+      '<span>Radar, every 10 min</span><span>Snow<i class="snow-key"></i></span>';
   $("#isobars").ariaChecked = state.isobars;
   $("#animation").ariaChecked = state.particles;
   const { ticks, ramp, unit: group } = LAYERS[state.layer],
@@ -387,8 +413,16 @@ function showLayers() {
     ticks.map((v) => `<span>${format(group, v)}</span>`).join("");
   icons();
 }
+function showMode() {
+  document.body.classList.toggle("radar", live());
+  if (live()) return stop();
+  closeRadar();
+  // A hidden timeline loses its scroll position.
+  showTime();
+}
 function setLayer(id) {
   state.layer = id;
+  showMode();
   store.set("layer", id);
   showLayers();
   drawer(null);
@@ -469,7 +503,7 @@ function drawer(mode) {
           `<button data-model="${id}" aria-pressed="${id === active()}" ${offers(id) ? "" : "disabled"}>${m.name}</button>`,
       )
       .join("")}</div>
-    <h2>Display</h2><div class="choice"><button data-toggle="isobars" aria-pressed="${state.isobars}">Pressure isolines</button><button data-toggle="animation" aria-pressed="${state.particles}">Particles animation</button></div>
+    <h2>Display</h2><div class="choice"><button data-toggle="isobars" ${live() ? "disabled" : ""} aria-pressed="${state.isobars}">Pressure isolines</button><button data-toggle="animation" ${live() ? "disabled" : ""} aria-pressed="${state.particles}">Particles animation</button></div>
     <h2>Units</h2>${Object.entries(unitNames)
       .map(
         ([g, name]) =>
@@ -485,6 +519,7 @@ function drawer(mode) {
       .join("")}`) +
     `<h2>About</h2><p>Forecasts from ECMWF IFS and WAM, NOAA GFS and Google WeatherNext 3 through <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a> (CC BY 4.0). WeatherNext 3 map colors are interpolated from about 60 sampled points per view. Forecasts are informational.</p>
     <p>Compare forecasts also uses models from DWD, Environment Canada, UK Met Office, Météo-France, JMA and NOAA (<a href="https://open-meteo.com/en/licence" target="_blank" rel="noreferrer">licences</a>).</p>
+    <p>Live radar from <a href="https://www.rainviewer.com/" target="_blank" rel="noreferrer">RainViewer</a>, a composite of public weather radars. Dark areas have no radar coverage.</p>
     <p>Map from <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a> <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">© OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a>. Relief <a href="https://mapterhorn.com/attribution" target="_blank" rel="noreferrer">© Mapterhorn</a>. Country names from Natural Earth. Cities adapted from <a href="https://www.geonames.org/" target="_blank" rel="noreferrer">GeoNames</a> (CC BY 4.0). Map times use your device time zone.</p>`;
   icons();
 }
@@ -627,6 +662,7 @@ function showPicker() {
   if (detail) return;
   const def = LAYERS[state.layer];
   box.querySelector(".title").textContent = def.name;
+  if (def.live) return showRadarValue(spot);
   let html = "…";
   if (frame.main && frame.layer === state.layer) {
     const [a, b] = frame.main.map((f) => sampleAt(f, spot.lat, spot.lon));
@@ -640,6 +676,22 @@ function showPicker() {
         : "No data";
   }
   $("#value").innerHTML = html;
+}
+let asking = 0;
+async function showRadarValue(spot) {
+  const turn = ++asking;
+  let html;
+  try {
+    const hit = await radarAt(spot.lat, spot.lon);
+    html = hit
+      ? `<b>${format("dbz", hit.v)}</b> <u>${unit("dbz")}</u>${hit.snow ? " snow" : ""}`
+      : hit === null
+        ? "Dry"
+        : "No coverage";
+  } catch {
+    html = "No data";
+  }
+  if (turn === asking && live()) $("#value").innerHTML = html;
 }
 // Show the copy of a longitude closest to the current view.
 function nearestTurn({ lat, lon }) {
@@ -808,23 +860,9 @@ $("#scroll").onclick = (e) => {
   seek((c.time - start) / H);
 };
 let dragged = false;
-$("#scroll").onpointerdown = $("#board").onpointerdown = (e) => {
+$("#scroll").onpointerdown = (e) => {
   dragged = false;
-  if (e.pointerType !== "mouse" || e.target.closest("button")) return;
-  const pane = e.currentTarget,
-    from = pane.scrollLeft;
-  // Leave the scrollbars alone.
-  if (e.offsetX > pane.clientWidth && e.target === pane) return;
-  const move = (ev) => {
-    if (Math.abs(ev.clientX - e.clientX) > 4) dragged = true;
-    if (dragged) pane.scrollLeft = from + e.clientX - ev.clientX;
-  };
-  addEventListener("pointermove", move);
-  addEventListener(
-    "pointerup",
-    () => removeEventListener("pointermove", move),
-    { once: true },
-  );
+  dragScroll(e, $("#scroll"), null, () => (dragged = true));
 };
 
 // ---- Model comparison ----
@@ -850,7 +888,8 @@ async function openCompare() {
 }
 function showCompare(keep) {
   const pane = $("#board"),
-    { scrollLeft, scrollTop } = pane,
+    scrollLeft = $("#board .stack")?.scrollLeft || 0,
+    { scrollTop } = pane,
     { models, error } = compared;
   const view = (id, name, glyph) =>
     `<button data-view="${id}" aria-pressed="${compareView === id}">${icon(glyph)}${name}</button>`;
@@ -866,8 +905,11 @@ function showCompare(keep) {
   $("#board h1").textContent = compared.title;
   if (error) $("#board .message span").textContent = error;
   icons();
-  if (keep) pane.scrollTo(scrollLeft, scrollTop);
-  else if (result) pane.scrollTo(Math.max(0, result.cursor - 60), 0);
+  pane.scrollTop = keep ? scrollTop : 0;
+  const strip = $("#board .stack");
+  if (!strip) return;
+  strip.scrollLeft = keep ? scrollLeft : result.cursor - 60;
+  bindRail(strip, $("#board .rail"));
 }
 $("#board").onclick = (e) => {
   const b = e.target.closest("button");
@@ -884,6 +926,15 @@ $("#board").onclick = (e) => {
     showDetail();
   }
   showCompare(!("step" in b.dataset));
+};
+$("#board").onpointerdown = (e) =>
+  dragScroll(e, $("#board .stack"), $("#board"));
+lockWheel($("#board"), () => $("#board .stack"));
+$("#board").onkeydown = (e) => {
+  const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  if (!way) return;
+  e.preventDefault();
+  $("#board .stack")?.scrollBy({ left: way * 4 * COL });
 };
 $("#close-compare").onclick = () => $("#compare").close();
 
@@ -961,15 +1012,16 @@ input.onblur = () =>
 // ---- Map events ----
 let settle;
 function address() {
-  const c = map.getCenter().wrap();
+  const c = map.getCenter().wrap(),
+    digits = map.getZoom() > 11 ? 5 : 3;
   history.replaceState(
     null,
     "",
     "#" +
       [
         state.layer,
-        c.lat.toFixed(3),
-        c.lng.toFixed(3),
+        c.lat.toFixed(digits),
+        c.lng.toFixed(digits),
         +map.getZoom().toFixed(2),
       ].join(","),
   );
@@ -1054,6 +1106,7 @@ setParticles(state.particles);
 showLayers();
 setRange(MODELS[active()].hours);
 icons();
+showMode();
 draw();
 const middle = map.getCenter();
 setHome(
