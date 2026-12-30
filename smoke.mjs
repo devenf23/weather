@@ -155,6 +155,15 @@ async function check(width, height) {
   const listed = await models();
   assert.deepEqual(listed.slice(0, 3), ["ecmwf", "gfs", "wn3"]);
   assert.ok(listed.length >= 10, "Models: " + listed);
+  // Slow or missing update times must not hold up the tables, so allow a few gaps.
+  await page.waitForFunction(
+    (n) =>
+      [...document.querySelectorAll("#board .updated")].filter((el) =>
+        /^Updated (just now|\d+ (min|h|days) ago)$/.test(el.textContent),
+      ).length >=
+      n - 3,
+    listed.length,
+  );
   const aligned = () =>
     page.$$eval("#board .shift", (rows) =>
       rows.map((r) => {

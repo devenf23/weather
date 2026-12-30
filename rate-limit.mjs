@@ -17,7 +17,7 @@ try {
   const home = "http://localhost:4200/#temp,48.857,2.352,5";
   const counts = [];
   let limited = false;
-  await page.route("https://ensemble-api.open-meteo.com/**", async (route) => {
+  await page.route("https://ensemble-api.open-meteo.com/v1/**", async (route) => {
     const lats = new URL(route.request().url()).searchParams
       .get("latitude")
       .split(",")

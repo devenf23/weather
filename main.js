@@ -35,7 +35,7 @@ import {
   widget,
   windArrow,
 } from "./forecast.js";
-import { board, hideModel, pinModel } from "./compare.js";
+import { board, hideModel, pinModel, showUpdates } from "./compare.js";
 import { bindRail, dragScroll, lockWheel } from "./scroll.js";
 import { closeRadar, openRadar, radarAt } from "./radar.js";
 import { cooldown } from "./weather.js";
@@ -905,6 +905,7 @@ function showCompare(keep) {
   $("#board h1").textContent = compared.title;
   if (error) $("#board .message span").textContent = error;
   icons();
+  if (models) showUpdates(pane, models);
   pane.scrollTop = keep ? scrollTop : 0;
   const strip = $("#board .stack");
   if (!strip) return;
@@ -936,6 +937,10 @@ $("#board").onkeydown = (e) => {
   e.preventDefault();
   $("#board .stack")?.scrollBy({ left: way * 4 * COL });
 };
+setInterval(() => {
+  if ($("#compare").open && compared?.models)
+    showUpdates($("#board"), compared.models);
+}, 60000);
 $("#close-compare").onclick = () => $("#compare").close();
 
 // ---- Search and home location ----

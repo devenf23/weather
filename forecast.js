@@ -41,6 +41,43 @@ export const COMPARED = {
   hrdps: ["HRDPS", "2.5km", "gem_hrdps_continental"],
   msm: ["JMA MSM", "5km", "jma_msm"],
 };
+// Where Open-Meteo reports the newest run of each model.
+const RUNS = {
+  ecmwf: "ecmwf_ifs",
+  gfs: "ncep_gfs013",
+  wn3: "google_weathernext3_ensemble_mean",
+  aifs: "ecmwf_aifs025_single",
+  aigfs: "ncep_aigfs025",
+  icon: "dwd_icon",
+  gem: "cmc_gem_gdps_15km",
+  ukmo: "ukmo_global_deterministic_10km",
+  arpege: "meteofrance_arpege_world025",
+  jma: "jma_gsm",
+  iconeu: "dwd_icon_eu",
+  icond2: "dwd_icon_d2",
+  arome: "meteofrance_arome_france_hd",
+  ukv: "ukmo_uk_deterministic_2km",
+  hrrr: "ncep_hrrr_conus",
+  nbm: "ncep_nbm_conus",
+  hrdps: "cmc_gem_hrdps",
+  msm: "jma_msm",
+};
+// When the newest run of a model started and became available, or null.
+async function lastUpdate(id) {
+  const host = id === "wn3" ? "ensemble-api" : "api";
+  try {
+    const res = await fetch(
+      `https://${host}.open-meteo.com/data/${RUNS[id]}/static/meta.json`,
+      { cache: "no-cache", signal: AbortSignal.timeout(20000) },
+    );
+    const d = await res.json(),
+      at = d.last_run_availability_time * 1000,
+      run = d.last_run_initialisation_time * 1000;
+    return at && run ? { at, run } : null;
+  } catch {
+    return null;
+  }
+}
 const cache = new Map();
 function remember(key, result) {
   cache.set(key, result);
@@ -75,7 +112,20 @@ export async function compareForecasts(lat, lon, start) {
     const hours = api ? all.series[api] : wn3?.hours || [];
     if (api && !hours.length) return [];
     const estimated = !api && !!wn3?.estimated;
-    return { id, name, note, hours, estimated, offset: all.offset, lat, lon };
+    // Asked together with the forecast, so the time belongs to this data. The
+    // tables do not wait for it.
+    const update = lastUpdate(id);
+    return {
+      id,
+      name,
+      note,
+      hours,
+      estimated,
+      update,
+      offset: all.offset,
+      lat,
+      lon,
+    };
   });
   const complete = wn3 && !wn3.estimated;
   return complete ? remember(key, models) : models;

@@ -1340,6 +1340,11 @@ body:not(.radar) .radar-only,
   font-weight: 400;
   color: #ddd;
 }
+#board h2 .updated {
+  margin-left: 6px;
+  color: #a9a9a9;
+  white-space: nowrap;
+}
 #board h2 button {
   display: flex;
   align-items: center;
